@@ -1,0 +1,15 @@
+.DS_Store
+tmp/
+.tmp/
+coverage/
+.gocache/
+
+.vscode/
+.idea/
+
+# Build artifacts
+build/app
+
+# Ignore all .env files except the template
+.env*
+!.env.example

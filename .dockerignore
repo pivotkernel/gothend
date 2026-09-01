@@ -1,0 +1,13 @@
+.git
+.gitignore
+.DS_Store
+.env*
+!.env.example
+tmp
+.tmp
+coverage
+.gocache
+.vscode
+.idea
+build/app
+README.md
