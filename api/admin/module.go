@@ -7,10 +7,12 @@ import (
 	"go.uber.org/fx"
 )
 
-var Module = fx.Module("admin-module",
-	// Handlers, tagged into the admin-handler group.
-	router.ProvideAdminHandler(health.NewHandler),
-	router.ProvideAdminHandler(debug.NewHandler),
+func Module() fx.Option {
+	return fx.Module("admin-module",
+		// Handlers, tagged into the admin-handler group.
+		router.ProvideAdminHandler(health.NewHandler),
+		router.ProvideAdminHandler(debug.NewHandler),
 
-	router.AddRouter(NewRouter),
-)
+		router.AddRouter(NewRouter),
+	)
+}

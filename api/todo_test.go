@@ -44,7 +44,7 @@ func TestSharedTodosAcrossTransports(t *testing.T) {
 		Handlers []appgrpc.Handler `group:"grpc-handlers"`
 	}
 	a := fx.New(fx.NopLogger, fx.Supply(e, cfg), fx.Provide(router.NewRouter),
-		service.NewModule(), v1.Module(), graphqlapi.Module, grpcapi.Module,
+		service.Module(), v1.Module(), graphqlapi.Module(), grpcapi.Module(),
 		fx.Invoke(func(p params) {
 			p.Router.Register(context.Background())
 			for _, handler := range p.Handlers {

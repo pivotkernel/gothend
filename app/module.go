@@ -17,7 +17,7 @@ func NewModule() fx.Option {
 		//	fx.Provide(NewRepository[model.User]),
 
 		// Shared application services are registered once for REST, GraphQL, and gRPC.
-		service.NewModule(),
+		service.Module(),
 	)
 }
 

@@ -14,12 +14,6 @@ import (
 	"github.com/pivotkernel/gothend/app/router"
 	"github.com/pivotkernel/gothend/internal/config"
 	"github.com/vektah/gqlparser/v2/ast"
-	"go.uber.org/fx"
-)
-
-var Module = fx.Module("graphql-api",
-	fx.Provide(graph.NewResolver),
-	router.AddRouter(NewRouter),
 )
 
 type Router struct {

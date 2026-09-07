@@ -36,6 +36,8 @@ func NewRouter(p RouterParam) *Router {
 	}
 }
 
+// Register mounts handlers during HTTP startup. Registration is synchronous
+// and does not retain the startup context after routes have been mounted.
 func (r *Router) Register(_ context.Context) {
 	// Full mount base: /api/admin  (API.BasePath + Admin.BasePath)
 	fullBase := r.cfg.API.BasePath + r.cfg.API.Admin.BasePath

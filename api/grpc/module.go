@@ -7,4 +7,9 @@ import (
 	"go.uber.org/fx"
 )
 
-var Module = fx.Module("grpc-api", appgrpc.ProvideHandler(greeter.NewHandler), appgrpc.ProvideHandler(todo.NewHandler))
+func Module() fx.Option {
+	return fx.Module("grpc-api",
+		appgrpc.ProvideHandler(greeter.NewHandler),
+		appgrpc.ProvideHandler(todo.NewHandler),
+	)
+}
