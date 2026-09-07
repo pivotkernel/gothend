@@ -38,13 +38,27 @@ type MattermostConfig struct {
 	Channel    string // optional: override the webhook's default channel
 }
 
+type GraphQLConfig struct {
+	Enable     bool
+	Playground bool
+}
+
 type Config struct {
+	GraphQL    GraphQLConfig
+	GRPC       GRPCConfig
 	App        *App
 	DB         *DB
 	Redis      *Redis
 	API        APIConfig
 	Logger     *logger
 	Mattermost *MattermostConfig
+}
+
+type GRPCConfig struct {
+	Enable     bool
+	Host       string
+	Port       int
+	Reflection bool
 }
 
 type (
@@ -100,6 +114,16 @@ func New() *Config {
 	loadEnvFile(defaultEnvPath, envPath)
 
 	return &Config{
+		GraphQL: GraphQLConfig{
+			Enable:     getEnvAsBool("GRAPHQL_ENABLE", false),
+			Playground: getEnvAsBool("GRAPHQL_PLAYGROUND_ENABLE", false),
+		},
+		GRPC: GRPCConfig{
+			Enable:     getEnvAsBool("GRPC_ENABLE", false),
+			Host:       getEnv("GRPC_HOST", "localhost"),
+			Port:       getEnvAsInt("GRPC_PORT", 50051),
+			Reflection: getEnvAsBool("GRPC_REFLECTION_ENABLE", false),
+		},
 		App: &App{
 			Host:        getEnv("APP_HOST", "localhost"),
 			Port:        getEnvAsInt("APP_PORT", 3000),

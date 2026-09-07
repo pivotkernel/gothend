@@ -6,23 +6,38 @@ import (
 	"github.com/pivotkernel/gothend/app/service"
 	"github.com/pivotkernel/gothend/platform/manager"
 	"go.uber.org/fx"
-	"gorm.io/gorm"
 )
 
-var Module = fx.Module("app-module",
-	fx.Provide(middleware.NewMiddleware),
-	fx.Provide(NewBaseRepository),
+func NewModule() fx.Option {
+	return fx.Module("app-module",
+		fx.Provide(middleware.NewMiddleware),
 
-	// Service layer — wired in empty so adding a service is a one-line change
-	// in app/service/module.go alone.
-	service.Module,
-)
+		// Repositories are registered per entity — see NewRepository.
+		//
+		//	fx.Provide(NewRepository[model.User]),
 
-// NewBaseRepository provides the shared generic repository.
+		// Service layer — wired in empty so adding a service is a one-line change
+		// in app/service/module.go alone.
+		service.NewModule(),
+	)
+}
+
+// NewRepository provides the repository for one entity.
 //
-// Because repository.Base uses Go 1.27 generic methods rather than a generic
-// struct, one instance serves every entity — there is no per-model provider to
-// add as the service grows.
-func NewBaseRepository(m *manager.DBManager) *repository.Base {
-	return repository.New(func() *gorm.DB { return m.Postgres() })
+// repository.BaseRepository is generic in its entity — the type parameter is on
+// the struct, not on the methods — so the parameter is fixed at registration
+// and every model needs its own line:
+//
+//	fx.Provide(
+//	    NewRepository[model.User],
+//	    NewRepository[model.Order],
+//	)
+//
+// Injection then asks for the instantiated interface:
+//
+//	func NewUserService(users repository.IBaseRepository[model.User]) *UserService
+//
+// The connected handle is resolved when a query runs, after Fx startup.
+func NewRepository[T any](m *manager.DBManager) repository.IBaseRepository[T] {
+	return repository.NewBaseRepositoryWithResolver[T](m.Postgres)
 }

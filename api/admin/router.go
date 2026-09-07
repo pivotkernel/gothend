@@ -1,25 +1,47 @@
 package admin
 
 import (
+	"context"
+
 	"github.com/pivotkernel/gothend/app/router"
 	"github.com/pivotkernel/gothend/internal/config"
+	"go.uber.org/fx"
 
 	"github.com/labstack/echo/v5"
 )
 
+// Ensure *Router satisfies router.AppRouter at compile time.
+var _ router.AppRouter = (*Router)(nil)
+
+// RouterParam collects all admin handlers from the fx container.
+type RouterParam struct {
+	fx.In
+	App *echo.Echo
+	Cfg *config.Config
+
+	Handlers []router.AppHandler `group:"admin-handler"`
+}
+
 type Router struct {
-	handlers []router.Registrar
+	app      *echo.Echo
+	cfg      *config.Config
+	handlers []router.AppHandler
 }
 
-func NewRouter(handlers []router.Registrar) *Router {
-	return &Router{handlers}
+func NewRouter(p RouterParam) *Router {
+	return &Router{
+		app:      p.App,
+		cfg:      p.Cfg,
+		handlers: p.Handlers,
+	}
 }
 
-func (r *Router) Register(args ...any) {
-	base := args[0].(*echo.Group)
-	cfg := args[1].(*config.Config)
+func (r *Router) Register(_ context.Context) {
+	// Full mount base: /api/admin  (API.BasePath + Admin.BasePath)
+	fullBase := r.cfg.API.BasePath + r.cfg.API.Admin.BasePath
 
-	api := base.Group(cfg.API.Admin.BasePath)
+	// Mount all admin handlers under /api/admin
+	api := r.app.Group(fullBase)
 	if err := router.RegisterEcho(api, r.handlers); err != nil {
 		panic(err)
 	}

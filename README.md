@@ -1,17 +1,17 @@
 # gothend
 
-A Go backend template for HTTP services — Echo v5 routing, Uber fx wiring, Zap
+A Go backend template for HTTP, gRPC, and GraphQL services — Echo v5 routing, Uber fx wiring, Zap
 logging, PostgreSQL + Redis, and a JSON envelope with typed error codes.
 
 Clone it, run `just new`, and you have a running service.
 
-| | |
-|---|---|
-| Language | Go 1.27 |
-| HTTP framework | [Echo v5](https://github.com/labstack/echo) |
-| Dependency injection | [Uber fx](https://github.com/uber-go/fx) |
-| Structured logging | [Uber Zap](https://github.com/uber-go/zap) |
-| Storage | PostgreSQL (pgx + GORM) · Redis |
+|                      |                                             |
+| -------------------- | ------------------------------------------- |
+| Language             | Go 1.27                                     |
+| HTTP framework       | [Echo v5](https://github.com/labstack/echo) |
+| Dependency injection | [Uber fx](https://github.com/uber-go/fx)    |
+| Structured logging   | [Uber Zap](https://github.com/uber-go/zap)  |
+| Storage              | PostgreSQL (pgx + GORM) · Redis             |
 
 ---
 
@@ -70,6 +70,7 @@ just test         # go test ./...
 just coverage     # coverage report in the browser
 just lint / fmt   # go vet / go fmt
 just tidy         # go mod tidy
+just graphql      # regenerate gqlgen bindings
 ```
 
 Container image builds live in the `Makefile` (`make build`, `make push`),
@@ -84,54 +85,54 @@ the committed contract. `APP_ENV=x` additionally loads `.env.x` if present.
 
 ### App
 
-| Variable | Default | Description |
-|---|---|---|
-| `APP_ENV` | `development` | `development` · `testing` · `master` · `production` |
-| `APP_HOST` | `localhost` | HTTP bind host |
-| `APP_PORT` | `3000` | HTTP bind port |
-| `APP_NAME` | `gothend` | Service name — set by `just new` |
+| Variable   | Default       | Description                                         |
+| ---------- | ------------- | --------------------------------------------------- |
+| `APP_ENV`  | `development` | `development` · `testing` · `master` · `production` |
+| `APP_HOST` | `localhost`   | HTTP bind host                                      |
+| `APP_PORT` | `3000`        | HTTP bind port                                      |
+| `APP_NAME` | `gothend`     | Service name — set by `just new`                    |
 
 ### API
 
-| Variable | Default | Description |
-|---|---|---|
-| `API_BASE_PATH` | `/api` | Global URL prefix |
-| `API_ADMIN_ENABLE` | `true` | Mount the admin module |
-| `API_ADMIN_BASE_PATH` | `/admin` | Admin prefix (relative to `/api`) |
-| `API_V1_ENABLE` | `true` | Mount the v1 module |
-| `API_V1_BASE_PATH` | `/v1` | v1 prefix (relative to `/api`) |
-| `API_ADMIN_PPROF_ENABLE` | `false` | Mount pprof under the admin prefix and label request goroutines |
+| Variable                 | Default  | Description                                                     |
+| ------------------------ | -------- | --------------------------------------------------------------- |
+| `API_BASE_PATH`          | `/api`   | Global URL prefix                                               |
+| `API_ADMIN_ENABLE`       | `true`   | Mount the admin module                                          |
+| `API_ADMIN_BASE_PATH`    | `/admin` | Admin prefix (relative to `/api`)                               |
+| `API_V1_ENABLE`          | `true`   | Mount the v1 module                                             |
+| `API_V1_BASE_PATH`       | `/v1`    | v1 prefix (relative to `/api`)                                  |
+| `API_ADMIN_PPROF_ENABLE` | `false`  | Mount pprof under the admin prefix and label request goroutines |
 
 ### Logger
 
-| Variable | Default | Description |
-|---|---|---|
-| `LOGGER_LEVEL` | `0` | Debug=`-1` · Info=`0` · Warn=`1` · Error=`2` |
-| `LOGGER_PRETTIER` | `true` | Pretty-print logs outside production |
-| `LOGGER_TIME_FORMAT` | `2006-01-02 15:04:05` | Timestamp format |
+| Variable             | Default               | Description                                  |
+| -------------------- | --------------------- | -------------------------------------------- |
+| `LOGGER_LEVEL`       | `0`                   | Debug=`-1` · Info=`0` · Warn=`1` · Error=`2` |
+| `LOGGER_PRETTIER`    | `true`                | Pretty-print logs outside production         |
+| `LOGGER_TIME_FORMAT` | `2006-01-02 15:04:05` | Timestamp format                             |
 
 ### PostgreSQL / Redis
 
-| Variable | Default | Description |
-|---|---|---|
-| `POSTGRESQL_DB_HOST` | `localhost` | Host |
-| `POSTGRESQL_DB_PORT` | `55432` | Port — matches `docker-compose.yml` |
-| `POSTGRESQL_DB_NAME` | `gothend` | Database |
-| `POSTGRESQL_DB_USER` | `gothend` | User |
-| `POSTGRESQL_DB_PASSWORD` | `gothend` | Password |
-| `POSTGRESQL_DB_SSL_MODE` | `disable` | SSL mode |
-| `REDIS_HOST` | `localhost` | Host |
-| `REDIS_PORT` | `56379` | Port — matches `docker-compose.yml` |
+| Variable                 | Default     | Description                         |
+| ------------------------ | ----------- | ----------------------------------- |
+| `POSTGRESQL_DB_HOST`     | `localhost` | Host                                |
+| `POSTGRESQL_DB_PORT`     | `55432`     | Port — matches `docker-compose.yml` |
+| `POSTGRESQL_DB_NAME`     | `gothend`   | Database                            |
+| `POSTGRESQL_DB_USER`     | `gothend`   | User                                |
+| `POSTGRESQL_DB_PASSWORD` | `gothend`   | Password                            |
+| `POSTGRESQL_DB_SSL_MODE` | `disable`   | SSL mode                            |
+| `REDIS_HOST`             | `localhost` | Host                                |
+| `REDIS_PORT`             | `56379`     | Port — matches `docker-compose.yml` |
 
 Compose binds both high on purpose, so the template does not collide with other
 projects already using 5432/6379.
 
 ### Alerting
 
-| Variable | Default | Description |
-|---|---|---|
+| Variable                 | Default   | Description                                                                   |
+| ------------------------ | --------- | ----------------------------------------------------------------------------- |
 | `MATTERMOST_WEBHOOK_URL` | _(empty)_ | Incoming webhook — enables Error+ alerts when set (production / testing only) |
-| `MATTERMOST_CHANNEL` | _(empty)_ | Optional channel override |
+| `MATTERMOST_CHANNEL`     | _(empty)_ | Optional channel override                                                     |
 
 ---
 
@@ -152,7 +153,7 @@ projects already using 5432/6379.
 │       ├── module.go                 # fx.Module("v1-module") — providers live here
 │       ├── router.go                 # mounts Registrars onto /api/v1
 │       └── example/                  # reference resource — copy this
-│           ├── handler.go            # Handler — implements router.Registrar
+│           ├── handler.go            # Handler — implements router.AppHandler
 │           ├── model.go              # DTOs + validate tags
 │           └── repository.go         # Repository port + in-memory adapter
 │
@@ -162,10 +163,10 @@ projects already using 5432/6379.
 │   ├── context/request.go            # RequestContext · Middleware · ErrorHandler
 │   ├── errors/                       # sentinel errors + Error type
 │   ├── middleware/                   # global + per-route middleware
-│   ├── repository/                   # Base — generic-method GORM repository
+│   ├── repository/                   # BaseRepository[T] — typed GORM repository
 │   └── router/                       # Handler · Route builder · Reflect · fx tags
 │
-├── internal/                         # infrastructure — not imported by api/
+├── internal/                         # infrastructure and configuration
 │   ├── config/                       # Config struct + env loading
 │   ├── logger/                       # zap setup · Mattermost core
 │   ├── request/                      # body/query/param parsing + validation
@@ -193,7 +194,7 @@ returning `*router.Route` is auto-discovered — there is no route table to
 update.
 
 ```go
-var _ router.Registrar = (*Handler)(nil)
+var _ router.AppHandler = (*Handler)(nil)
 
 type Handler struct{ repo Repository }
 
@@ -241,43 +242,29 @@ var Module = fx.Module("v1-module",
 
 ## What this template uses from Go 1.27
 
-### Generic methods — `app/repository`
+### Typed repositories — `app/repository`
 
-The headline language change: a method may now declare its own type parameters.
-`repository.Base` uses them so one repository serves every entity.
-
-```go
-repo.Create[Order](ctx, order)
-orders, err := repo.List[Order](ctx, repository.WhereEq("status", "open"))
-total, err := repo.Count[Order](ctx)
-```
-
-Before 1.27 this had to be `Base[T]` — a separate instantiation, and a separate
-fx provider, for every model. Now `app/module.go` provides `*repository.Base`
-once and it covers all of them.
-
-`Transaction` deliberately stays non-generic, since a transaction spans
-entities. Put the type parameter on the method only where the method needs it:
+`BaseRepository[T]` implements `IBaseRepository[T]`, with one Fx provider per
+entity. The database handle is resolved at query time so constructors can safely
+run before storage connects:
 
 ```go
-err := repo.Transaction(ctx, func(tx *repository.Base) error {
-    if err := tx.Create[Order](ctx, order); err != nil {
-        return err
-    }
-    return tx.Update[Account](ctx, account)
-})
+fx.Provide(app.NewRepository[Order])
+
+func NewOrderService(orders repository.IBaseRepository[Order]) *OrderService
 ```
 
-Two caveats worth knowing before you lean on this:
+Queries take a context and optional `pkg/gorm/query` options:
 
-- **Interface methods may not declare type parameters.** `*Base` cannot be
-  hidden behind an interface, so depend on it concretely, or wrap it in a narrow
-  per-entity port like `example.Repository` when you want a fake in tests.
-- **Tooling lags the compiler.** gopls 0.23 reports `method must have no type
-  parameters` on these files, and the standalone `gofmt` binary from an older
-  Go refuses to parse them. Both are false alarms — `go build`, `go vet`, and
-  `go fmt ./...` (which routes through the 1.27 toolchain) all accept them.
-  Upgrade gopls to clear the editor noise.
+```go
+order, err := orders.GetById(ctx, 42)
+items, err := orders.GetMany(ctx)
+created, err := orders.Create(ctx, &Order{})
+```
+
+Use `WithTx(tx)` to bind a repository to a transaction, or
+`UseTxIfExist(ctx)` to use the transaction stored by `app/repository/dbtx`.
+`NewBaseRepository(db)` remains available for direct handle injection in tests.
 
 ### `uuid` — now standard library
 
@@ -293,16 +280,15 @@ v2. Go 1.27 already reimplements v1 on top of v2, so the speedup comes for free;
 the reason to opt in explicitly is the stricter defaults. v1 silently accepts
 two things an API should not:
 
-| Body | `encoding/json` | this template |
-|---|---|---|
+| Body                      | `encoding/json`      | this template     |
+| ------------------------- | -------------------- | ----------------- |
 | `{"name":"a","name":"b"}` | accepts, keeps `"b"` | `400 bad_request` |
 | invalid UTF-8 in a string | replaces with U+FFFD | `400 bad_request` |
 
 Duplicate members are the one that bites: a proxy or validator reading the first
 value sees a different document than the service does.
 
-Note this tightens the contract — clients relying on the lax behaviour now get a
-400. v2 also renames the `inline` struct tag to `embed` and drops `format` and
+Note this tightens the contract — clients relying on the lax behaviour now get a 400. v2 also renames the `inline` struct tag to `embed` and drops `format` and
 `unknown`; the template used none of them.
 
 ### `strings.CutLast`
@@ -333,8 +319,8 @@ contents. Authenticate the admin group before enabling it anywhere reachable.
 
 ### `net/http.Server.MaxHeaderValueCount`
 
-Set in `server.go` via Echo's `BeforeServeFunc`, alongside the read/write/idle
-timeouts Echo does not set on its own. Before 1.27 only total header *size* was
+Set on the `net/http.Server` in `internal/server/http/server.go`, alongside
+read/write/idle timeouts. Before 1.27 only total header _size_ was
 bounded, so a request could carry tens of thousands of tiny headers and burn CPU
 in the parser.
 
@@ -380,28 +366,34 @@ The container is assembled in `app.New()`:
 
 ```
 fx.Supply(cfg)
-fx.Module("api", …modules…)          toggled by config flags
-  ├─ fx.Module("admin-module")       health handler
-  └─ fx.Module("v1-module")          example handler + its repository
+fx.Module("api", …modules…)
+  ├─ admin.Module                    HTTP admin handlers
+  ├─ v1.Module()                     HTTP example handlers
+  └─ grpcapi.Module                  gRPC Greeter (when enabled)
 server.Module
   ├─ NewLogger                       stdout + optional MattermostCore
-  ├─ echo.New
-  ├─ NewDBManager                    PostgreSQL + Redis
-  └─ NewServer + SetupLifecycle
-app.Module
-  └─ NewMiddleware
+  ├─ manager.Module                  connects storage, checks readiness
+  ├─ http.Module                     Echo, router, HTTP lifecycle
+  └─ grpc.Module                     gRPC lifecycle, health, reflection
+app.NewModule()
+  └─ middleware + service providers
 ```
+
+Storage starts before transports. Both listeners bind synchronously, so occupied
+ports fail startup. On shutdown, Fx drains gRPC and HTTP before closing storage;
+expired stop deadlines force remaining connections closed. Partial storage
+startup is rolled back, and cleanup attempts every connection even if one fails.
 
 ### API versioning
 
 Each version is an independent fx module with its own handler tag, so v1 and v2
 registrars can never mix.
 
-| Constant | Value | Used by |
-|---|---|---|
-| `TagAdminHandler` | `group:"admin-handler"` | admin module |
-| `TagV1Handler` | `group:"v1-handler"` | v1 module |
-| `TagModule` | `group:"modules"` | all routers → `Router.Register` |
+| Constant          | Value                   | Used by                              |
+| ----------------- | ----------------------- | ------------------------------------ |
+| `TagAdminHandler` | `group:"admin-handler"` | admin module                         |
+| `TagV1Handler`    | `group:"v1-handler"`    | v1 module                            |
+| `TagModule`       | `group:"modules"`       | all routers → `Router.Register(ctx)` |
 
 **Adding v2** — three steps:
 
@@ -454,12 +446,12 @@ return apperror.NewError(apperror.ErrNotFound,
 
 `ErrorHandler → response.ParseError` normalises everything:
 
-| Incoming | Becomes |
-|---|---|
-| `validator.ValidationErrors` | `ErrValidationError` (400) with a readable field message |
-| `*apperror.Error` | used as-is |
+| Incoming                                     | Becomes                                                   |
+| -------------------------------------------- | --------------------------------------------------------- |
+| `validator.ValidationErrors`                 | `ErrValidationError` (400) with a readable field message  |
+| `*apperror.Error`                            | used as-is                                                |
 | anything implementing `echo.HTTPStatusCoder` | mapped to the closest sentinel, original status preserved |
-| anything else | `ErrUnknownError` (500) |
+| anything else                                | `ErrUnknownError` (500)                                   |
 
 That third row covers Echo's own errors — an unmatched route, a 413 from
 `BodyLimit`, a 429 from `RateLimiter`. They are an unexported type, so they are
@@ -467,21 +459,21 @@ resolved via `echo.StatusCode` rather than a type switch.
 
 Sentinels are defined in `app/errors/errors.go`:
 
-| Sentinel | Code | HTTP |
-|---|---|---|
-| `ErrUnknownError` | -1 | 500 |
-| `ErrValidationError` | -2 | 400 |
-| `ErrUnauthorized` | -3 | 403 |
-| `ErrBadRequest` | -4 | 400 |
-| `ErrUnauthenticated` | -5 | 401 |
-| `ErrForbidden` | -6 | 403 |
-| `ErrInvalidTOTP` | -8 | 400 |
-| `ErrNotFound` | -9 | 404 |
-| `ErrInvalidToken` | -10 | 403 |
-| `ErrTooManyRetries` | -11 | 403 |
-| `ErrRouteNotFound` | -12 | 404 |
-| `ErrRequestTimeout` | -13 | 503 |
-| `ErrMethodNotAllowed` | -14 | 405 |
+| Sentinel              | Code | HTTP |
+| --------------------- | ---- | ---- |
+| `ErrUnknownError`     | -1   | 500  |
+| `ErrValidationError`  | -2   | 400  |
+| `ErrUnauthorized`     | -3   | 403  |
+| `ErrBadRequest`       | -4   | 400  |
+| `ErrUnauthenticated`  | -5   | 401  |
+| `ErrForbidden`        | -6   | 403  |
+| `ErrInvalidTOTP`      | -8   | 400  |
+| `ErrNotFound`         | -9   | 404  |
+| `ErrInvalidToken`     | -10  | 403  |
+| `ErrTooManyRetries`   | -11  | 403  |
+| `ErrRouteNotFound`    | -12  | 404  |
+| `ErrRequestTimeout`   | -13  | 503  |
+| `ErrMethodNotAllowed` | -14  | 405  |
 
 Codes must be unique — `newError` panics at startup on a collision. The `-5xx`
 block holds the user-domain examples; delete them if your service has no users.
@@ -524,14 +516,162 @@ they are present and falls back to local defaults otherwise.
 
 ## Key dependencies
 
-| Package | Version | Purpose |
-|---|---|---|
-| `github.com/labstack/echo/v5` | v5.1.1 | HTTP framework |
-| `go.uber.org/fx` | v1.24.0 | Dependency injection / lifecycle |
-| `go.uber.org/zap` | v1.28.0 | Structured logging |
-| `github.com/thessem/zap-prettyconsole` | v0.6.0 | Human-readable dev logs |
-| `github.com/jackc/pgx/v5` | v5.6.0 | PostgreSQL driver |
-| `gorm.io/gorm` + `gorm.io/driver/postgres` | v1.25 / v1.6 | ORM |
-| `github.com/redis/go-redis/v9` | v9.19.0 | Redis client |
-| `github.com/go-playground/validator/v10` | v10.30.2 | Struct validation |
-| `github.com/joho/godotenv` | v1.5.1 | `.env` loading |
+| Package                                    | Version      | Purpose                          |
+| ------------------------------------------ | ------------ | -------------------------------- |
+| `github.com/labstack/echo/v5`              | v5.1.1       | HTTP framework                   |
+| `go.uber.org/fx`                           | v1.24.0      | Dependency injection / lifecycle |
+| `go.uber.org/zap`                          | v1.28.0      | Structured logging               |
+| `github.com/thessem/zap-prettyconsole`     | v0.6.0       | Human-readable dev logs          |
+| `github.com/jackc/pgx/v5`                  | v5.6.0       | PostgreSQL driver                |
+| `gorm.io/gorm` + `gorm.io/driver/postgres` | v1.25 / v1.6 | ORM                              |
+| `github.com/redis/go-redis/v9`             | v9.19.0      | Redis client                     |
+| `github.com/go-playground/validator/v10`   | v10.30.2     | Struct validation                |
+| `github.com/joho/godotenv`                 | v1.5.1       | `.env` loading                   |
+
+## gRPC server
+
+The optional gRPC transport runs alongside HTTP in the same Fx application.
+Enable it with `GRPC_ENABLE=true`; `GRPC_HOST` defaults to `localhost` and
+`GRPC_PORT` to `50051`. Set `GRPC_HOST=0.0.0.0` inside containers and publish
+port 50051. The listener uses plaintext HTTP/2; terminate TLS at your proxy.
+
+For local inspection, set `GRPC_REFLECTION_ENABLE=true` and run:
+
+```sh
+grpcurl -plaintext localhost:50051 list
+grpcurl -plaintext -d '{"service":""}' localhost:50051 grpc.health.v1.Health/Check
+```
+
+The standard health service reports transport availability, not database
+readiness; use the HTTP admin health endpoint for database checks. Reflection
+is disabled by default. Shutdown drains RPCs until the Fx stop deadline, then
+forces remaining connections closed. Bind failures fail application startup.
+
+Feature handlers implement `app/grpc.Handler`, mirroring the HTTP handler
+provider convention. After generating Go bindings for your protobuf service:
+
+```go
+// In your feature package; pb is your generated protobuf package.
+func (h *Handler) Register(s grpc.ServiceRegistrar) {
+    pb.RegisterGreeterServer(s, h)
+}
+
+// In the feature's Fx module (appgrpc imports app/grpc):
+appgrpc.ProvideHandler(NewHandler)
+```
+
+Embed the generated `pb.UnimplementedGreeterServer` in your handler and implement
+its RPC methods. Include that feature module in `app.New` options. All grouped
+handlers register before serving. Transport lifecycle lives in
+`internal/server/grpc`; the application-facing registration contract lives in
+`app/grpc`. gRPC methods use protobuf responses and gRPC status errors, rather
+than the HTTP JSON envelope.
+
+### Run the Greeter example
+
+Start local storage, then run the API with gRPC enabled:
+
+```sh
+just up
+GRPC_ENABLE=true GRPC_REFLECTION_ENABLE=true just run
+```
+
+In another terminal, run the Go client (no grpcurl installation required):
+
+```sh
+just grpc-example "Ada"
+# Hello, Ada!
+# Or:
+go run ./cmd/grpc -addr localhost:50051 -name Ada
+```
+
+With grpcurl and reflection enabled:
+
+```sh
+grpcurl -plaintext -d '{"name":"Ada"}' localhost:50051 greeter.v1.Greeter/SayHello
+# { "message": "Hello, Ada!" }
+grpcurl -plaintext -d '{"name":""}' localhost:50051 greeter.v1.Greeter/SayHello
+# InvalidArgument: name must contain 1 to 100 characters
+```
+
+Without reflection, pass `-import-path . -proto proto/greeter/v1/greeter.proto`
+to grpcurl. The Go client works without reflection and uses a five-second deadline.
+
+The contract is `proto/greeter/v1/greeter.proto`; its generated Go files are
+checked in. The implementation is `api/grpc/greeter/handler.go`, registered by
+`api/grpc/module.go`. Copy this feature to add your own RPC service. Unary and
+stream RPCs log method, status and latency and recover handler panics as
+`Internal` without exposing panic details to clients.
+
+To regenerate bindings, install `protoc`, then:
+
+```sh
+just proto-tools
+export PATH="$(go env GOPATH)/bin:$PATH"
+just proto
+```
+
+The Go generator versions are pinned in `Justfile`; the checked-in files were
+generated with protoc 35.1. This follows the
+[official gRPC Go generation workflow](https://grpc.io/docs/languages/go/basics/).
+`just new` also rewrites protobuf `go_package` paths so generation continues to
+work after renaming the template.
+
+### Verification
+
+`go test ./...` includes real HTTP/gRPC listener tests, Greeter success and
+validation calls, panic recovery, repository transaction rollback, and Fx graph
+construction. Existing PostgreSQL repository tests skip when storage is absent;
+start `just up` to include those integration tests. The resolver regression test
+uses SQLite and does not need external storage.
+
+## GraphQL (gqlgen)
+
+GraphQL runs on the existing Echo HTTP server and shares its middleware and graceful
+shutdown. Enable it independently of REST and gRPC:
+
+```sh
+GRAPHQL_ENABLE=true GRAPHQL_PLAYGROUND_ENABLE=true just run
+```
+
+The endpoint is `http://localhost:3000/api/graphql`; the browser playground is at
+`http://localhost:3000/api/graphql/playground`. `API_BASE_PATH` changes the `/api`
+prefix. Normal application startup still uses the configured PostgreSQL and Redis
+connections (`just up`).
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `GRAPHQL_ENABLE` | `false` | Mount the GraphQL endpoint |
+| `GRAPHQL_PLAYGROUND_ENABLE` | `false` | Enable the playground and schema introspection |
+
+Call the greeting query with a variable:
+
+```sh
+curl http://localhost:3000/api/graphql \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"query($name: String!) { hello(name: $name) }","variables":{"name":"Gothend"}}'
+# {"data":{"hello":"Hello, Gothend!"}}
+```
+
+Create a todo, then list todos:
+
+```sh
+curl http://localhost:3000/api/graphql \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"mutation { createTodo(input: {text: \"Try gqlgen\"}) { id text done } }"}'
+
+curl http://localhost:3000/api/graphql \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"{ todos { id text done } }"}'
+```
+
+Todos are held in memory and reset on restart. Blank text and text longer than 256
+characters are rejected. Responses use GraphQL's standard `data`/`errors` shape.
+The transport supports GET queries and JSON POST requests, with a 1 MiB request-body
+limit and an operation complexity limit of 100.
+
+Edit `api/graphql/graph/schema.graphqls`, then run `just graphql` (or
+`go generate ./api/graphql`). The [gqlgen](https://gqlgen.com/) generator is pinned
+as a Go tool in `go.mod`; generated bindings and models are committed so builds
+need no generation step. Implement new fields in `schema.resolvers.go` and inject
+services through `Resolver` and the Fx module in `api/graphql/router.go`.

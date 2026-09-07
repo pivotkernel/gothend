@@ -53,3 +53,20 @@ fmt:
 # Tidy dependencies
 tidy:
     go mod tidy
+
+# Install the pinned protobuf Go generators (requires protoc separately)
+proto-tools:
+    go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.5
+    go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.1
+
+# Regenerate checked-in protobuf bindings
+proto:
+    protoc --go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=paths=source_relative proto/greeter/v1/greeter.proto
+
+# Call the gRPC example (start the API with GRPC_ENABLE=true first)
+grpc-example name="World":
+    go run ./cmd/grpc -name {{quote(name)}}
+
+# Regenerate the gqlgen schema bindings and resolver stubs
+graphql:
+    go generate ./api/graphql

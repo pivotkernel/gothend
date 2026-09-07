@@ -8,7 +8,7 @@ import (
 	"go.uber.org/zap/zapcore"
 )
 
-func NewLogger(cfg *config.Config) *zap.Logger {
+func NewLogger(cfg *config.Config) (*zap.Logger, error) {
 	var zapCfg zap.Config
 
 	if cfg.IsProd() {
@@ -23,7 +23,10 @@ func NewLogger(cfg *config.Config) *zap.Logger {
 
 	zapCfg.Level = zap.NewAtomicLevelAt(zapcore.Level(cfg.Logger.Level))
 
-	base, _ := zapCfg.Build()
+	base, err := zapCfg.Build()
+	if err != nil {
+		return nil, err
+	}
 
 	// Collect cores: always include the base core; add Mattermost for prod/testing.
 	cores := []zapcore.Core{base.Core()}
@@ -49,5 +52,5 @@ func NewLogger(cfg *config.Config) *zap.Logger {
 	)
 	zap.ReplaceGlobals(log)
 
-	return log
+	return log, nil
 }

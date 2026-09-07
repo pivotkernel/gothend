@@ -15,7 +15,7 @@ import (
 // It is also the template's example of a handler with infrastructure
 // dependencies injected by fx — compare with api/v1/example, which depends on a
 // repository interface instead.
-var _ router.Registrar = (*Handler)(nil)
+var _ router.AppHandler = (*Handler)(nil)
 
 type Handler struct {
 	cfg     *config.Config

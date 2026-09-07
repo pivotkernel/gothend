@@ -17,10 +17,10 @@ type Handler struct {
 	Middlewares []M
 }
 
-// Registrar is implemented by any feature controller that declares its routes.
+// AppHandler is implemented by any feature controller that declares its routes.
 // Register() returns the group metadata; every exported method returning
 // *Route is auto-discovered by Reflect().
-type Registrar interface {
+type AppHandler interface {
 	Register() *Handler
 }
 
@@ -87,7 +87,7 @@ func ProvideHandler(constructor any, tag string) fx.Option {
 	return fx.Provide(
 		fx.Annotate(
 			constructor,
-			fx.As(new(Registrar)),
+			fx.As(new(AppHandler)),
 			fx.ResultTags(tag),
 		),
 	)
@@ -108,8 +108,8 @@ func ProvideV1Handler(constructor any) fx.Option {
 // ─── Echo wiring ──────────────────────────────────────────────────────────────
 
 // RegisterEcho reflects each Registrar's routes and mounts them onto api.
-func RegisterEcho(api *echo.Group, registrars []Registrar) error {
-	h, err := Reflect(registrars...)
+func RegisterEcho(api *echo.Group, handlers []AppHandler) error {
+	h, err := Reflect(handlers...)
 	if err != nil {
 		return err
 	}

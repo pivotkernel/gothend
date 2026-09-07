@@ -19,7 +19,7 @@ import (
 //     so new endpoints need no registration step.
 //   - The closure passed to Do() is re-invoked on every request, so DTOs declared
 //     inside it are per-request state. Never hoist them into the struct.
-var _ router.Registrar = (*Handler)(nil)
+var _ router.AppHandler = (*Handler)(nil)
 
 type Handler struct {
 	repo Repository

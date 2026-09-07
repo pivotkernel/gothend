@@ -6,9 +6,9 @@ import (
 	"strings"
 )
 
-// Reflect calls reflectController on each Registrar and returns the
+// Reflect calls reflectController on each AppHandler and returns the
 // fully-populated Handler slice.
-func Reflect(controllers ...Registrar) ([]*Handler, error) {
+func Reflect(controllers ...AppHandler) ([]*Handler, error) {
 	ctrs := make([]*Handler, len(controllers))
 	var err error
 	for i, c := range controllers {
@@ -23,7 +23,7 @@ func Reflect(controllers ...Registrar) ([]*Handler, error) {
 // inspects every exported method whose sole return type is *Route and
 // appends the result to the Handler.
 func reflectController(controller any) (*Handler, error) {
-	r, ok := controller.(Registrar)
+	r, ok := controller.(AppHandler)
 	if !ok {
 		return nil, fmt.Errorf("controller %v is missing Register method",
 			reflect.TypeOf(controller).Elem())

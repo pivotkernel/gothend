@@ -28,7 +28,7 @@ import (
 // Disabled unless API_ADMIN_PPROF_ENABLE=true. These endpoints expose stack
 // traces, the process command line, and heap contents; put authentication in
 // front of the admin group before enabling them anywhere reachable.
-var _ router.Registrar = (*Handler)(nil)
+var _ router.AppHandler = (*Handler)(nil)
 
 type Handler struct {
 	cfg *config.Config

@@ -31,7 +31,7 @@ RUN chmod +x /app/bin/entrypoint.sh /app/scripts/*.sh
 
 USER app
 
-EXPOSE 3000
+EXPOSE 3000 50051
 
 ENTRYPOINT ["/app/bin/entrypoint.sh"]
 

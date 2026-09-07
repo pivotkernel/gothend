@@ -15,7 +15,10 @@ func New(cfg *config.Config) (*zap.Logger, error) {
 	}
 	c.Level = zap.NewAtomicLevelAt(zapcore.Level(cfg.Logger.Level))
 
-	log, _ := c.Build()
+	log, err := c.Build()
+	if err != nil {
+		return nil, err
+	}
 	log = zap.New(
 		log.Core(),
 		zap.AddStacktrace(zap.ErrorLevel),

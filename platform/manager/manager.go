@@ -21,15 +21,15 @@ type DBManager struct {
 func NewDBManager(
 	cfg *config.Config,
 	log *zap.Logger,
-) *DBManager {
+) (*DBManager, error) {
 	pdb, err := database.NewPostgreSQL(cfg, log)
 	if err != nil {
-		log.Fatal("Failed to create PostgreSQL connection", zap.Error(err))
+		return nil, fmt.Errorf("create PostgreSQL: %w", err)
 	}
 
 	rdb, err := database.NewRedis(cfg, log)
 	if err != nil {
-		log.Fatal("Failed to create Redis connection", zap.Error(err))
+		return nil, fmt.Errorf("create Redis: %w", err)
 	}
 
 	m := &DBManager{
@@ -40,7 +40,7 @@ func NewDBManager(
 
 	m.Register("postgresql", pdb)
 	m.Register("redis", rdb)
-	return m
+	return m, nil
 }
 
 func (m *DBManager) Register(name string, db database.Database) database.Database {

@@ -1,6 +1,10 @@
 package router
 
-import "github.com/labstack/echo/v5"
+import (
+	"context"
+
+	"github.com/labstack/echo/v5"
+)
 
 type (
 	H = echo.HandlerFunc
@@ -10,6 +14,6 @@ type (
 
 type ScopeHandler func() []H
 
-type ModuleRouter interface {
-	Register(args ...any)
+type AppRouter interface {
+	Register(ctx context.Context)
 }

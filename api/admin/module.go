@@ -12,16 +12,5 @@ var Module = fx.Module("admin-module",
 	router.ProvideAdminHandler(health.NewHandler),
 	router.ProvideAdminHandler(debug.NewHandler),
 
-	fx.Provide(
-		fx.Annotate(NewRouter,
-			// convert type *Router => router.ModuleRouter
-			fx.As(new(router.ModuleRouter)),
-
-			// take group params from container => []handler.Registrar -> NewRouter
-			fx.ParamTags(router.TagAdminHandler),
-
-			// register to container as member of module group
-			fx.ResultTags(router.TagModule),
-		),
-	),
+	router.AddRouter(NewRouter),
 )

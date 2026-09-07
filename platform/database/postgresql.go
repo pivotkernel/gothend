@@ -29,12 +29,15 @@ func NewPostgreSQL(cfg *config.Config, log *zap.Logger) (*PostgreSQL, error) {
 	return &PostgreSQL{
 		cfg: cfg,
 		log: log.Named("PostgreSQL"),
-		DB:  new(gorm.DB),
+		DB:  nil,
 	}, nil
 }
 
 // Connect creates a new database connection
 func (db *PostgreSQL) Connect() error {
+	if db.DB != nil {
+		return nil
+	}
 	cfg := db.cfg.DB.PostgreSQL
 
 	dsn := fmt.Sprintf(
@@ -57,24 +60,28 @@ func (db *PostgreSQL) Connect() error {
 		TranslateError: true,
 	})
 	if err != nil {
+		_ = drv.Close()
 		return err
 	}
 
-	db.DB = gormdb
-
 	postgresql, err := gormdb.DB()
 	if err != nil {
+		_ = drv.Close()
 		return err
 	}
 
 	postgresql.SetMaxIdleConns(cfg.MaxIdleConns)
 	postgresql.SetMaxOpenConns(cfg.MaxOpenConns)
-	postgresql.SetConnMaxLifetime(time.Hour * time.Duration(cfg.MaxLifetimeConns))
+	postgresql.SetConnMaxLifetime(time.Second * time.Duration(cfg.MaxLifetimeConns))
+	db.DB = gormdb
 
 	return nil
 }
 
 func (db *PostgreSQL) Ping(ctx context.Context) error {
+	if db.DB == nil {
+		return fmt.Errorf("postgresql is not connected")
+	}
 	sqlDB, err := db.DB.DB()
 	if err != nil {
 		return err
@@ -93,7 +100,9 @@ func (db *PostgreSQL) Close() error {
 	if err != nil {
 		return err
 	}
-	return sqlDB.Close()
+	err = sqlDB.Close()
+	db.DB = nil
+	return err
 }
 
 func (db *PostgreSQL) SeedModels(ctx context.Context, seeder ...Seeder) {

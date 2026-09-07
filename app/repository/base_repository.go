@@ -4,213 +4,260 @@ import (
 	"context"
 	"errors"
 
-	apperror "github.com/pivotkernel/gothend/app/errors"
+	"github.com/pivotkernel/gothend/app/repository/dbtx"
+	gormquery "github.com/pivotkernel/gothend/pkg/gorm/query"
 	"gorm.io/gorm"
 )
 
-// Scope narrows a query. It is GORM's own idiom, so any existing scope helper
-// drops straight in.
-type Scope = func(*gorm.DB) *gorm.DB
+type IBaseRepository[T any] interface {
+	// Single fetch options
+	Create(ctx context.Context, record *T) (*T, error)
+	GetById(ctx context.Context, id uint, opts ...gormquery.Option) (*T, error)
+	GetOne(ctx context.Context, opts ...gormquery.Option) (*T, error)
+	GetOneTo(ctx context.Context, result interface{}, opts ...gormquery.Option) error
+	GetOneOrCreate(ctx context.Context, record *T, options ...gormquery.Option) (isNew bool, resource *T, err error)
+	Update(ctx context.Context, record *T, opts ...gormquery.Option) (*T, error)
+	UpdateById(ctx context.Context, id uint, record *T, opts ...gormquery.Option) (*T, error)
+	CreateOrUpdate(ctx context.Context, record *T, opts ...gormquery.Option) (*T, error)
 
-// Base is a GORM-backed repository shared by every entity in the service.
-//
-// Its methods are *generic methods*, new in Go 1.27: the type parameter lives
-// on the method rather than the struct. Before 1.27 a generic repository had to
-// be declared Base[T], which meant one instantiation — and one fx provider —
-// for every entity. Now a single *Base is provided once and serves all of them:
-//
-//	user, err := repo.FindByID[User](ctx, id)
-//	orders, err := repo.List[Order](ctx, WhereEq("status", "open"))
-//	total, err := repo.Count[Order](ctx)
-//
-// One restriction carries over from the spec: interface methods may not declare
-// type parameters, so *Base cannot be hidden behind an interface. Depend on it
-// concretely, or wrap it in a narrow per-entity port — see example.Repository —
-// when you want a fake in tests.
-type Base struct {
-	db      *gorm.DB        // fixed handle: transactions and tests
-	resolve func() *gorm.DB // lazy handle: the container-provided instance
+	// Multiple fetch options
+	CreateMany(ctx context.Context, record []T) ([]T, error)
+	GetMany(ctx context.Context, opts ...gormquery.Option) ([]T, error)
+	GetManyAndCount(ctx context.Context, result interface{}, totalCount *int64, opts ...gormquery.Option) error
+	GetManyTo(ctx context.Context, result interface{}, opts ...gormquery.Option) error
+	BuldUpdate(ctx context.Context, updates []T, opts ...gormquery.Option) error
+
+	// GetOrCreate & Updates & Delete
+	// GetOrCreate(ctx context.Context, record *T) error
+	DeleteById(ctx context.Context, id uint, opts ...gormquery.Option) error
+
+	// Count
+	Count(ctx context.Context, opts ...gormquery.Option) (int64, error)
+
+	// transaction
+	WithTx(tx *gorm.DB) IBaseRepository[T]
+	// Tx(ctx context.Context, fn func(r IBaseRepository[T]) error) error
+	UseTxIfExist(ctx context.Context) IBaseRepository[T]
 }
 
-// New is the fx constructor.
-//
-// It takes a resolver rather than a *gorm.DB because the pool is opened in the
-// fx start hook, after providers have run — PostgreSQL.Connect replaces its
-// embedded handle at that point, so a *gorm.DB captured here would be the
-// pre-connect placeholder.
-func New(resolve func() *gorm.DB) *Base {
-	return &Base{resolve: resolve}
+type BaseRepository[T any] struct {
+	db      *gorm.DB
+	resolve func() *gorm.DB
+	model   *T
 }
 
-// NewWithDB builds a Base around an already-open handle, for tests and for the
-// transaction-scoped instances handed to Transaction.
-func NewWithDB(db *gorm.DB) *Base {
-	return &Base{db: db}
+func NewBaseRepository[T any](db *gorm.DB) IBaseRepository[T] {
+	var model T
+	return &BaseRepository[T]{db: db, model: &model}
 }
 
-func (r *Base) handle() *gorm.DB {
-	if r.db != nil {
-		return r.db
+// NewBaseRepositoryWithResolver resolves the connected handle at query time.
+func NewBaseRepositoryWithResolver[T any](resolve func() *gorm.DB) IBaseRepository[T] {
+	return &BaseRepository[T]{resolve: resolve, model: new(T)}
+}
+
+func (r *BaseRepository[T]) database() *gorm.DB {
+	if r.resolve != nil {
+		return r.resolve()
 	}
-	return r.resolve()
+	return r.db
 }
 
-// DB exposes the underlying handle for queries the helpers below do not cover.
-// Prefer adding a method here over reaching for this at the call site.
-func (r *Base) DB(ctx context.Context) *gorm.DB {
-	return r.handle().WithContext(ctx)
-}
-
-// Page is one page of results.
-type Page[T any] struct {
-	Items []*T  `json:"items"`
-	Total int64 `json:"total"`
-	Page  int   `json:"page"`
-	Size  int   `json:"size"`
-}
-
-// Create inserts entity.
-func (r *Base) Create[T any](ctx context.Context, entity *T) error {
-	return wrap(r.handle().WithContext(ctx).Create(entity).Error)
-}
-
-// FindByID returns the record with the given primary key, or ErrNotFound.
-func (r *Base) FindByID[T any](ctx context.Context, id any) (*T, error) {
-	var out T
-	if err := r.handle().WithContext(ctx).First(&out, "id = ?", id).Error; err != nil {
-		return nil, wrap(err)
-	}
-	return &out, nil
-}
-
-// Find returns the first record matching scopes, or ErrNotFound.
-func (r *Base) Find[T any](ctx context.Context, scopes ...Scope) (*T, error) {
-	var out T
-	if err := r.query(ctx, scopes...).First(&out).Error; err != nil {
-		return nil, wrap(err)
-	}
-	return &out, nil
-}
-
-// List returns every record matching scopes.
-func (r *Base) List[T any](ctx context.Context, scopes ...Scope) ([]*T, error) {
-	var out []*T
-	if err := r.query(ctx, scopes...).Find(&out).Error; err != nil {
-		return nil, wrap(err)
-	}
-	return out, nil
-}
-
-// Paginate returns one page of records plus the unpaginated total.
-// page is 1-based; size is clamped to [1, 100].
-func (r *Base) Paginate[T any](ctx context.Context, page, size int, scopes ...Scope) (Page[T], error) {
-	page = max(page, 1)
-	size = min(max(size, 1), 100)
-
-	total, err := r.Count[T](ctx, scopes...)
-	if err != nil {
-		return Page[T]{}, err
-	}
-
-	var items []*T
-	err = r.query(ctx, scopes...).
-		Offset((page - 1) * size).
-		Limit(size).
-		Find(&items).Error
-	if err != nil {
-		return Page[T]{}, wrap(err)
-	}
-
-	return Page[T]{Items: items, Total: total, Page: page, Size: size}, nil
-}
-
-// Update persists every field of entity, which must carry its primary key.
-func (r *Base) Update[T any](ctx context.Context, entity *T) error {
-	return wrap(r.handle().WithContext(ctx).Save(entity).Error)
-}
-
-// Delete removes the record with the given primary key.
-func (r *Base) Delete[T any](ctx context.Context, id any) error {
-	var zero T
-	return wrap(r.handle().WithContext(ctx).Delete(&zero, "id = ?", id).Error)
-}
-
-// Count returns how many records match scopes.
-func (r *Base) Count[T any](ctx context.Context, scopes ...Scope) (int64, error) {
-	var n int64
-	var zero T
-	if err := r.query(ctx, scopes...).Model(&zero).Count(&n).Error; err != nil {
-		return 0, wrap(err)
-	}
-	return n, nil
-}
-
-// Exists reports whether any record matches scopes.
-func (r *Base) Exists[T any](ctx context.Context, scopes ...Scope) (bool, error) {
-	n, err := r.Count[T](ctx, scopes...)
-	return n > 0, err
-}
-
-// Transaction runs fn inside a database transaction, rolling back on error.
-//
-// Note this method is *not* generic — a transaction spans entities, so it has
-// no single T. It is the counterpart to the methods above: put the type
-// parameter on the method only where the method actually needs it.
-//
-//	err := repo.Transaction(ctx, func(tx *repository.Base) error {
-//	    if err := tx.Create[Order](ctx, order); err != nil {
-//	        return err
-//	    }
-//	    return tx.Update[Account](ctx, account)
-//	})
-func (r *Base) Transaction(ctx context.Context, fn func(tx *Base) error) error {
-	return wrap(r.handle().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return fn(NewWithDB(tx))
-	}))
-}
-
-func (r *Base) query(ctx context.Context, scopes ...Scope) *gorm.DB {
-	q := r.handle().WithContext(ctx)
-	for _, s := range scopes {
-		q = s(q)
+func applyOptions(q *gorm.DB, options []gormquery.Option) *gorm.DB {
+	for _, opt := range options {
+		q = opt(q)
 	}
 	return q
 }
 
-// wrap translates GORM sentinels into app errors so handlers can return the
-// result directly and get the right status code.
-func wrap(err error) error {
-	switch {
-	case err == nil:
+func (r *BaseRepository[T]) WithTx(tx *gorm.DB) IBaseRepository[T] {
+	return &BaseRepository[T]{db: tx, model: r.model}
+}
+
+func (r *BaseRepository[T]) Tx(ctx context.Context, fn func(IBaseRepository[T]) error) error {
+	return r.database().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return fn(r.WithTx(tx))
+	})
+}
+
+func (r *BaseRepository[T]) UseTxIfExist(ctx context.Context) IBaseRepository[T] {
+	tx := dbtx.GetTxFromCtx(ctx)
+	if tx == nil {
+		return r
+	}
+
+	return r.WithTx(tx)
+}
+
+func (r *BaseRepository[T]) GetById(ctx context.Context, id uint, opts ...gormquery.Option) (*T, error) {
+	var resource T
+	gormq := r.database().WithContext(ctx).Model(r.model).Where("id = ?", id)
+	gormq = applyOptions(gormq, opts)
+	if err := gormq.First(&resource).Error; err != nil {
+		return nil, err
+	}
+	return &resource, nil
+}
+
+func (r *BaseRepository[T]) GetMany(ctx context.Context, opts ...gormquery.Option) ([]T, error) {
+	var resources []T
+	gormq := r.database().WithContext(ctx).Model(r.model)
+	gormq = applyOptions(gormq, opts)
+	if err := gormq.Find(&resources).Error; err != nil {
+		return nil, err
+	}
+	return resources, nil
+}
+
+func (r *BaseRepository[T]) GetManyTo(ctx context.Context, result interface{}, opts ...gormquery.Option) error {
+	gormq := r.database().WithContext(ctx).Model(r.model)
+	gormq = applyOptions(gormq, opts)
+	return gormq.Find(result).Error
+}
+
+func (r *BaseRepository[T]) GetOneOrCreate(ctx context.Context, record *T, opts ...gormquery.Option) (isNew bool, resource *T, err error) {
+	resource, err = r.GetOne(ctx, gormquery.WithMulti(opts...))
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			resource, err = r.Create(ctx, record)
+			if err != nil {
+				return false, nil, err
+			}
+
+			return true, resource, nil
+		}
+	}
+
+	return false, resource, err
+}
+
+func (r *BaseRepository[T]) Create(ctx context.Context, record *T) (*T, error) {
+	err := r.database().WithContext(ctx).Create(record).Error
+	if err != nil {
+		return nil, err
+	}
+	return record, nil
+}
+
+func (r *BaseRepository[T]) CreateMany(ctx context.Context, records []T) ([]T, error) {
+	err := r.database().WithContext(ctx).Create(&records).Error
+	if err != nil {
+		return nil, err
+	}
+
+	return records, nil
+}
+
+func (r *BaseRepository[T]) UpdateById(ctx context.Context, id uint, record *T, opts ...gormquery.Option) (*T, error) {
+	gormq := r.database().WithContext(ctx).Model(record).Where("id = ?", id)
+	gormq = applyOptions(gormq, opts)
+	if err := gormq.Updates(record).Error; err != nil {
+		return nil, err
+	}
+	return record, nil
+}
+
+func (r *BaseRepository[T]) Update(ctx context.Context, record *T, opts ...gormquery.Option) (*T, error) {
+	gormq := r.database().WithContext(ctx).Model(record)
+	gormq = applyOptions(gormq, opts)
+	if err := gormq.Updates(record).Error; err != nil {
+		return nil, err
+	}
+	return record, nil
+}
+
+func (r *BaseRepository[T]) CreateOrUpdate(ctx context.Context, record *T, opts ...gormquery.Option) (*T, error) {
+	_, err := r.GetOne(ctx, gormquery.WithMulti(opts...))
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return r.Create(ctx, record)
+		}
+		return nil, err
+	}
+
+	return r.Update(ctx, record, opts...)
+}
+
+// BuldUpdate applies one Updates per record inside a single transaction, so
+// either every row lands or none does. Each record is matched by its own
+// primary key — Updates skips zero fields, as everywhere else — and any extra
+// options narrow each statement further.
+func (r *BaseRepository[T]) BuldUpdate(ctx context.Context, updates []T, params ...gormquery.Option) error {
+	if len(updates) == 0 {
 		return nil
-	case errors.Is(err, gorm.ErrRecordNotFound):
-		return apperror.ErrNotFound
-	case errors.Is(err, gorm.ErrDuplicatedKey):
-		return apperror.NewError(apperror.ErrBadRequest,
-			apperror.Message("record already exists"))
-	default:
+	}
+
+	return r.database().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for i := range updates {
+			gormq := applyOptions(tx.Model(&updates[i]), params)
+			if err := gormq.Updates(&updates[i]).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// DeleteById will soft delete the record, If you want to hard delete, use WithHardDelete option
+// Example: DeleteById(ctx, id, &model.User{}, WithHardDelete())
+func (r *BaseRepository[T]) DeleteById(ctx context.Context, id uint, opts ...gormquery.Option) error {
+	gormq := r.database().WithContext(ctx).Model(r.model).Where("id = ?", id)
+	gormq = applyOptions(gormq, opts)
+	return gormq.Delete(id).Error
+}
+
+func (r *BaseRepository[T]) GetOne(ctx context.Context, opts ...gormquery.Option) (*T, error) {
+	var resource T
+	gormq := r.database().WithContext(ctx).Model(r.model)
+	gormq = applyOptions(gormq, opts)
+	if err := gormq.First(&resource).Error; err != nil {
+		return nil, err
+	}
+
+	return &resource, nil
+}
+
+func (r *BaseRepository[T]) GetOneTo(ctx context.Context, result interface{}, opts ...gormquery.Option) error {
+	gormq := r.database().WithContext(ctx).Model(r.model)
+	gormq = applyOptions(gormq, opts)
+	if err := gormq.First(&result).Error; err != nil {
 		return err
 	}
+
+	return nil
 }
 
-// ─── Common scopes ────────────────────────────────────────────────────────────
-
-// WhereEq matches column = value.
-func WhereEq(column string, value any) Scope {
-	return func(db *gorm.DB) *gorm.DB { return db.Where(column+" = ?", value) }
+func (r *BaseRepository[T]) Count(ctx context.Context, opts ...gormquery.Option) (int64, error) {
+	var total int64
+	gormq := r.database().WithContext(ctx).Model(r.model)
+	gormq = applyOptions(gormq, opts)
+	if err := gormq.Count(&total).Error; err != nil {
+		return 0, err
+	}
+	return total, nil
 }
 
-// OrderBy sorts by an expression, e.g. OrderBy("created_at DESC").
-func OrderBy(expr string) Scope {
-	return func(db *gorm.DB) *gorm.DB { return db.Order(expr) }
-}
+func (r *BaseRepository[T]) GetManyAndCount(ctx context.Context, result interface{}, totalCount *int64, opts ...gormquery.Option) error {
+	isGetManyOnly := result != nil
+	isGetCountOnly := totalCount != nil
+	isGetManyOnlyAndCount := result != nil && totalCount != nil
 
-// Limit caps the number of rows returned.
-func Limit(n int) Scope {
-	return func(db *gorm.DB) *gorm.DB { return db.Limit(n) }
-}
+	if isGetManyOnlyAndCount {
+		return r.GetManyTo(ctx, result, gormquery.WithMulti(opts...), gormquery.WithCount(totalCount, gormquery.WithModel(r.model)))
+	}
 
-// Preload eager-loads an association.
-func Preload(assoc string, args ...any) Scope {
-	return func(db *gorm.DB) *gorm.DB { return db.Preload(assoc, args...) }
+	if isGetCountOnly {
+		total, err := r.Count(ctx, gormquery.WithMulti(opts...), gormquery.WithoutLimitAndOffset())
+		if err != nil {
+			return err
+		}
+		*totalCount = total
+		return nil
+	}
+
+	if isGetManyOnly {
+		return r.GetManyTo(ctx, result, gormquery.WithModel(r.model), gormquery.WithMulti(opts...))
+	}
+
+	return errors.New("unsupport operation resp or count must not be nil")
 }

@@ -23,7 +23,7 @@ func New(cfg *config.Config, opts ...fx.Option) *fx.App {
 
 		server.Module,
 
-		Module,
+		NewModule(),
 	)
 }
 

@@ -7,28 +7,45 @@ import (
 	"os"
 	"testing"
 	"time"
-	"uuid"
 
-	apperror "github.com/pivotkernel/gothend/app/errors"
+	"github.com/pivotkernel/gothend/app/repository/dbtx"
+	gormquery "github.com/pivotkernel/gothend/pkg/gorm/query"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
 
-// widget is a throwaway model. Its table is created and dropped per test run.
+// widget and gadget are throwaway models. Their tables are created and dropped
+// per test. gadget exists only so the generic plumbing is exercised with more
+// than one entity type.
 type widget struct {
-	ID        string `gorm:"primaryKey"`
+	ID        uint `gorm:"primaryKey"`
 	Name      string
 	Status    string
+	Amount    int
 	CreatedAt time.Time
 }
 
-// testRepo opens the database named by the POSTGRESQL_DB_* environment (the
-// same variables the service reads) and returns a Base bound to it.
+type gadget struct {
+	ID    uint `gorm:"primaryKey"`
+	Label string
+}
+
+// Compile-time proof of the generic shape: the parameter sits on the struct, so
+// *BaseRepository[T] satisfies IBaseRepository[T] once per entity. This is what
+// makes the interface legal at all — an interface may not declare a method with
+// its own type parameters, not even under Go 1.27's generic methods.
+var (
+	_ IBaseRepository[widget] = (*BaseRepository[widget])(nil)
+	_ IBaseRepository[gadget] = (*BaseRepository[gadget])(nil)
+)
+
+// testDB opens the database named by the POSTGRESQL_DB_* environment (the same
+// variables the service reads) and migrates models onto it.
 //
 // The test skips rather than fails when no database is reachable, so `go test
 // ./...` stays green without infrastructure. Run `just up` to exercise it.
-func testRepo(t *testing.T) *Base {
+func testDB(t *testing.T, models ...any) *gorm.DB {
 	t.Helper()
 
 	env := func(key, fallback string) string {
@@ -62,85 +79,400 @@ func testRepo(t *testing.T) *Base {
 		t.Skipf("no database available: %v", err)
 	}
 
-	if err := db.Migrator().DropTable(&widget{}); err != nil {
+	if err := db.Migrator().DropTable(models...); err != nil {
 		t.Fatalf("drop table: %v", err)
 	}
-	if err := db.AutoMigrate(&widget{}); err != nil {
+	if err := db.AutoMigrate(models...); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	t.Cleanup(func() {
-		_ = db.Migrator().DropTable(&widget{})
+		_ = db.Migrator().DropTable(models...)
 		_ = sqlDB.Close()
 	})
 
-	return NewWithDB(db)
+	return db
 }
 
-func newWidget(name, status string) *widget {
-	return &widget{ID: uuid.NewV7().String(), Name: name, Status: status}
+// testRepo returns a widget repository plus the handle behind it — the handle is
+// needed for the transaction tests, which start the transaction themselves.
+func testRepo(t *testing.T) (IBaseRepository[widget], *gorm.DB) {
+	t.Helper()
+	db := testDB(t, &widget{}, &gadget{})
+	return NewBaseRepository[widget](db), db
 }
 
-// The generic methods are the point of this file: one *Base, many entity types,
-// no Base[T] instantiation.
-func TestBaseCreateAndFindByID(t *testing.T) {
-	repo := testRepo(t)
+func seed(t *testing.T, repo IBaseRepository[widget], widgets ...widget) []widget {
+	t.Helper()
+
+	created, err := repo.CreateMany(context.Background(), widgets)
+	if err != nil {
+		t.Fatalf("CreateMany: %v", err)
+	}
+	return created
+}
+
+func TestCreateAndGetById(t *testing.T) {
+	repo, _ := testRepo(t)
 	ctx := context.Background()
 
-	w := newWidget("alpha", "open")
-	if err := repo.Create[widget](ctx, w); err != nil {
+	created, err := repo.Create(ctx, &widget{Name: "alpha", Status: "open", Amount: 10})
+	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
+	if created.ID == 0 {
+		t.Fatal("Create did not populate the generated primary key")
+	}
 
-	got, err := repo.FindByID[widget](ctx, w.ID)
+	got, err := repo.GetById(ctx, created.ID)
 	if err != nil {
-		t.Fatalf("FindByID: %v", err)
+		t.Fatalf("GetById: %v", err)
 	}
-	if got.Name != "alpha" {
-		t.Errorf("Name = %q, want %q", got.Name, "alpha")
-	}
-}
-
-// A missing row must arrive as ErrNotFound, not raw gorm.ErrRecordNotFound,
-// so handlers can return it straight through and get a 404.
-func TestBaseFindByIDMissingMapsToNotFound(t *testing.T) {
-	repo := testRepo(t)
-
-	_, err := repo.FindByID[widget](context.Background(), uuid.NewV7().String())
-	if err == nil {
-		t.Fatal("FindByID error = nil, want not-found")
-	}
-
-	var appErr *apperror.Error
-	if !errors.As(err, &appErr) {
-		t.Fatalf("error = %T, want *apperror.Error", err)
-	}
-	if appErr.ErrorCode != apperror.ErrNotFound.ErrorCode {
-		t.Errorf("ErrorCode = %d, want %d", appErr.ErrorCode, apperror.ErrNotFound.ErrorCode)
-	}
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		t.Error("raw gorm sentinel leaked through wrap()")
+	if got.Name != "alpha" || got.Amount != 10 {
+		t.Errorf("GetById = %+v, want name alpha amount 10", *got)
 	}
 }
 
-func TestBaseListCountExistsWithScopes(t *testing.T) {
-	repo := testRepo(t)
+// The repository returns GORM's own sentinels — it no longer maps them to app
+// errors — so callers must translate ErrRecordNotFound into a 404 themselves.
+func TestGetByIdNotFoundReturnsGormSentinel(t *testing.T) {
+	repo, _ := testRepo(t)
+
+	_, err := repo.GetById(context.Background(), 4242)
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("GetById error = %v, want gorm.ErrRecordNotFound", err)
+	}
+}
+
+func TestGetOneWithOptions(t *testing.T) {
+	repo, _ := testRepo(t)
 	ctx := context.Background()
 
-	for _, s := range []string{"open", "open", "closed"} {
-		if err := repo.Create[widget](ctx, newWidget("w-"+s, s)); err != nil {
-			t.Fatalf("Create: %v", err)
+	seed(t,
+		repo,
+		widget{Name: "alpha", Status: "open", Amount: 1},
+		widget{Name: "beta", Status: "closed", Amount: 2},
+		widget{Name: "gamma", Status: "closed", Amount: 3},
+	)
+
+	got, err := repo.GetOne(ctx, gormquery.Equal("status", "closed"), gormquery.OrderBy("amount", true))
+	if err != nil {
+		t.Fatalf("GetOne: %v", err)
+	}
+	if got.Name != "gamma" {
+		t.Errorf("GetOne name = %q, want gamma", got.Name)
+	}
+
+	if _, err := repo.GetOne(ctx, gormquery.Equal("status", "archived")); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Errorf("GetOne(archived) error = %v, want gorm.ErrRecordNotFound", err)
+	}
+}
+
+// GetOneTo exists to scan into something other than T — a projection, or a
+// caller-owned struct — so both shapes have to work.
+func TestGetOneTo(t *testing.T) {
+	repo, _ := testRepo(t)
+	ctx := context.Background()
+
+	seed(t, repo, widget{Name: "alpha", Status: "open", Amount: 7})
+
+	var full widget
+	if err := repo.GetOneTo(ctx, &full, gormquery.Equal("name", "alpha")); err != nil {
+		t.Fatalf("GetOneTo(*widget): %v", err)
+	}
+	if full.Name != "alpha" || full.Amount != 7 {
+		t.Errorf("GetOneTo(*widget) = %+v, want name alpha amount 7", full)
+	}
+
+	var projection struct {
+		Name   string
+		Amount int
+	}
+	if err := repo.GetOneTo(ctx, &projection, gormquery.Equal("name", "alpha")); err != nil {
+		t.Fatalf("GetOneTo(projection): %v", err)
+	}
+	if projection.Name != "alpha" || projection.Amount != 7 {
+		t.Errorf("GetOneTo(projection) = %+v, want name alpha amount 7", projection)
+	}
+}
+
+func TestGetOneOrCreate(t *testing.T) {
+	repo, _ := testRepo(t)
+	ctx := context.Background()
+
+	isNew, created, err := repo.GetOneOrCreate(ctx,
+		&widget{Name: "alpha", Status: "open"},
+		gormquery.Equal("name", "alpha"),
+	)
+	if err != nil {
+		t.Fatalf("GetOneOrCreate (missing): %v", err)
+	}
+	if !isNew {
+		t.Error("isNew = false on the first call, want true")
+	}
+	if created == nil || created.ID == 0 {
+		t.Fatalf("GetOneOrCreate returned %+v, want a persisted record", created)
+	}
+
+	isNew, existing, err := repo.GetOneOrCreate(ctx,
+		&widget{Name: "alpha", Status: "ignored"},
+		gormquery.Equal("name", "alpha"),
+	)
+	if err != nil {
+		t.Fatalf("GetOneOrCreate (existing): %v", err)
+	}
+	if isNew {
+		t.Error("isNew = true on the second call, want false")
+	}
+	if existing.ID != created.ID {
+		t.Errorf("second call ID = %d, want the existing %d", existing.ID, created.ID)
+	}
+	if existing.Status != "open" {
+		t.Errorf("Status = %q, want the stored open (the record must not be overwritten)", existing.Status)
+	}
+
+	total, err := repo.Count(ctx)
+	if err != nil {
+		t.Fatalf("Count: %v", err)
+	}
+	if total != 1 {
+		t.Errorf("Count = %d, want 1 — GetOneOrCreate inserted twice", total)
+	}
+}
+
+func TestCreateManyAndGetMany(t *testing.T) {
+	repo, _ := testRepo(t)
+	ctx := context.Background()
+
+	created := seed(t,
+		repo,
+		widget{Name: "alpha", Status: "open", Amount: 1},
+		widget{Name: "beta", Status: "open", Amount: 2},
+		widget{Name: "gamma", Status: "closed", Amount: 3},
+	)
+	for i, w := range created {
+		if w.ID == 0 {
+			t.Fatalf("CreateMany[%d] has no primary key: %+v", i, w)
 		}
 	}
 
-	open, err := repo.List[widget](ctx, WhereEq("status", "open"))
+	open, err := repo.GetMany(ctx, gormquery.Equal("status", "open"), gormquery.OrderBy("amount", false))
 	if err != nil {
-		t.Fatalf("List: %v", err)
+		t.Fatalf("GetMany: %v", err)
 	}
 	if len(open) != 2 {
-		t.Errorf("List(open) len = %d, want 2", len(open))
+		t.Fatalf("GetMany(open) len = %d, want 2", len(open))
+	}
+	if open[0].Name != "alpha" || open[1].Name != "beta" {
+		t.Errorf("GetMany(open) = %q, %q, want alpha, beta", open[0].Name, open[1].Name)
 	}
 
-	total, err := repo.Count[widget](ctx)
+	var names []struct{ Name string }
+	if err := repo.GetManyTo(ctx, &names, gormquery.Gte("amount", 2), gormquery.OrderBy("amount", false)); err != nil {
+		t.Fatalf("GetManyTo: %v", err)
+	}
+	if len(names) != 2 || names[0].Name != "beta" || names[1].Name != "gamma" {
+		t.Errorf("GetManyTo = %+v, want beta then gamma", names)
+	}
+}
+
+// GetManyAndCount has three legal call shapes; the fourth (both nil) is an
+// error rather than a silent no-op.
+func TestGetManyAndCount(t *testing.T) {
+	repo, _ := testRepo(t)
+	ctx := context.Background()
+
+	seed(t,
+		repo,
+		widget{Name: "a", Status: "open", Amount: 1},
+		widget{Name: "b", Status: "open", Amount: 2},
+		widget{Name: "c", Status: "open", Amount: 3},
+		widget{Name: "d", Status: "closed", Amount: 4},
+	)
+
+	t.Run("page and total", func(t *testing.T) {
+		var (
+			page  []widget
+			total int64
+		)
+		err := repo.GetManyAndCount(ctx, &page, &total,
+			gormquery.Equal("status", "open"),
+			gormquery.OrderBy("amount", false),
+			gormquery.WithPageAndLimit(1, 2),
+		)
+		if err != nil {
+			t.Fatalf("GetManyAndCount: %v", err)
+		}
+		if len(page) != 2 {
+			t.Errorf("page len = %d, want 2 (the limit)", len(page))
+		}
+		// The count must ignore the page window, not the filter.
+		if total != 3 {
+			t.Errorf("total = %d, want 3 (open rows, unpaginated)", total)
+		}
+	})
+
+	t.Run("count only", func(t *testing.T) {
+		var total int64
+		if err := repo.GetManyAndCount(ctx, nil, &total, gormquery.Equal("status", "closed")); err != nil {
+			t.Fatalf("GetManyAndCount: %v", err)
+		}
+		if total != 1 {
+			t.Errorf("total = %d, want 1", total)
+		}
+	})
+
+	t.Run("rows only", func(t *testing.T) {
+		var rows []widget
+		if err := repo.GetManyAndCount(ctx, &rows, nil, gormquery.Equal("status", "open")); err != nil {
+			t.Fatalf("GetManyAndCount: %v", err)
+		}
+		if len(rows) != 3 {
+			t.Errorf("rows len = %d, want 3", len(rows))
+		}
+	})
+
+	t.Run("neither", func(t *testing.T) {
+		if err := repo.GetManyAndCount(ctx, nil, nil); err == nil {
+			t.Error("GetManyAndCount(nil, nil) error = nil, want an error")
+		}
+	})
+}
+
+func TestUpdateAndUpdateById(t *testing.T) {
+	repo, _ := testRepo(t)
+	ctx := context.Background()
+
+	created := seed(t, repo, widget{Name: "alpha", Status: "open", Amount: 1})
+	w := created[0]
+
+	w.Status = "closed"
+	if _, err := repo.Update(ctx, &w); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	got, err := repo.GetById(ctx, w.ID)
+	if err != nil {
+		t.Fatalf("GetById: %v", err)
+	}
+	if got.Status != "closed" {
+		t.Errorf("Status = %q, want closed", got.Status)
+	}
+
+	if _, err := repo.UpdateById(ctx, w.ID, &widget{Amount: 99}); err != nil {
+		t.Fatalf("UpdateById: %v", err)
+	}
+
+	got, err = repo.GetById(ctx, w.ID)
+	if err != nil {
+		t.Fatalf("GetById: %v", err)
+	}
+	if got.Amount != 99 {
+		t.Errorf("Amount = %d, want 99", got.Amount)
+	}
+	// Updates with a struct skips zero values, so the untouched columns stay.
+	if got.Name != "alpha" {
+		t.Errorf("Name = %q, want alpha — a zero field overwrote a stored value", got.Name)
+	}
+}
+
+func TestCreateOrUpdate(t *testing.T) {
+	repo, _ := testRepo(t)
+	ctx := context.Background()
+
+	if _, err := repo.CreateOrUpdate(ctx,
+		&widget{Name: "alpha", Status: "open", Amount: 1},
+		gormquery.Equal("name", "alpha"),
+	); err != nil {
+		t.Fatalf("CreateOrUpdate (insert): %v", err)
+	}
+
+	if _, err := repo.CreateOrUpdate(ctx,
+		&widget{Name: "alpha", Status: "closed", Amount: 2},
+		gormquery.Equal("name", "alpha"),
+	); err != nil {
+		t.Fatalf("CreateOrUpdate (update): %v", err)
+	}
+
+	total, err := repo.Count(ctx)
+	if err != nil {
+		t.Fatalf("Count: %v", err)
+	}
+	if total != 1 {
+		t.Fatalf("Count = %d, want 1 — the second call inserted instead of updating", total)
+	}
+
+	got, err := repo.GetOne(ctx, gormquery.Equal("name", "alpha"))
+	if err != nil {
+		t.Fatalf("GetOne: %v", err)
+	}
+	if got.Status != "closed" || got.Amount != 2 {
+		t.Errorf("record = %+v, want status closed amount 2", *got)
+	}
+}
+
+func TestBuldUpdate(t *testing.T) {
+	repo, _ := testRepo(t)
+	ctx := context.Background()
+
+	created := seed(t,
+		repo,
+		widget{Name: "alpha", Status: "open", Amount: 1},
+		widget{Name: "beta", Status: "open", Amount: 2},
+	)
+
+	for i := range created {
+		created[i].Status = "closed"
+	}
+
+	if err := repo.BuldUpdate(ctx, created); err != nil {
+		t.Fatalf("BuldUpdate: %v", err)
+	}
+
+	closed, err := repo.Count(ctx, gormquery.Equal("status", "closed"))
+	if err != nil {
+		t.Fatalf("Count: %v", err)
+	}
+	if closed != int64(len(created)) {
+		t.Errorf("closed rows = %d, want %d", closed, len(created))
+	}
+}
+
+func TestDeleteById(t *testing.T) {
+	repo, _ := testRepo(t)
+	ctx := context.Background()
+
+	created := seed(t, repo, widget{Name: "alpha", Status: "open"})
+	id := created[0].ID
+
+	if err := repo.DeleteById(ctx, id); err != nil {
+		t.Fatalf("DeleteById: %v", err)
+	}
+
+	if _, err := repo.GetById(ctx, id); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Errorf("GetById after delete error = %v, want gorm.ErrRecordNotFound", err)
+	}
+
+	total, err := repo.Count(ctx)
+	if err != nil {
+		t.Fatalf("Count: %v", err)
+	}
+	if total != 0 {
+		t.Errorf("Count = %d, want 0", total)
+	}
+}
+
+func TestCountWithOptions(t *testing.T) {
+	repo, _ := testRepo(t)
+	ctx := context.Background()
+
+	seed(t,
+		repo,
+		widget{Name: "a", Status: "open"},
+		widget{Name: "b", Status: "open"},
+		widget{Name: "c", Status: "closed"},
+	)
+
+	total, err := repo.Count(ctx)
 	if err != nil {
 		t.Fatalf("Count: %v", err)
 	}
@@ -148,109 +480,31 @@ func TestBaseListCountExistsWithScopes(t *testing.T) {
 		t.Errorf("Count = %d, want 3", total)
 	}
 
-	closed, err := repo.Count[widget](ctx, WhereEq("status", "closed"))
+	open, err := repo.Count(ctx, gormquery.Equal("status", "open"))
 	if err != nil {
-		t.Fatalf("Count(closed): %v", err)
+		t.Fatalf("Count(open): %v", err)
 	}
-	if closed != 1 {
-		t.Errorf("Count(closed) = %d, want 1", closed)
+	if open != 2 {
+		t.Errorf("Count(open) = %d, want 2", open)
 	}
 
-	ok, err := repo.Exists[widget](ctx, WhereEq("status", "open"))
+	// A paginated option set must not shrink the count.
+	all, err := repo.Count(ctx, gormquery.WithPageAndLimit(1, 1), gormquery.WithoutLimitAndOffset())
 	if err != nil {
-		t.Fatalf("Exists: %v", err)
+		t.Fatalf("Count(unpaginated): %v", err)
 	}
-	if !ok {
-		t.Error("Exists(open) = false, want true")
-	}
-
-	ok, err = repo.Exists[widget](ctx, WhereEq("status", "archived"))
-	if err != nil {
-		t.Fatalf("Exists: %v", err)
-	}
-	if ok {
-		t.Error("Exists(archived) = true, want false")
+	if all != 3 {
+		t.Errorf("Count(unpaginated) = %d, want 3", all)
 	}
 }
 
-func TestBasePaginate(t *testing.T) {
-	repo := testRepo(t)
-	ctx := context.Background()
-
-	for i := range 5 {
-		if err := repo.Create[widget](ctx, newWidget(fmt.Sprintf("w%d", i), "open")); err != nil {
-			t.Fatalf("Create: %v", err)
-		}
-	}
-
-	page, err := repo.Paginate[widget](ctx, 2, 2, OrderBy("name ASC"))
-	if err != nil {
-		t.Fatalf("Paginate: %v", err)
-	}
-
-	if page.Total != 5 {
-		t.Errorf("Total = %d, want 5", page.Total)
-	}
-	if len(page.Items) != 2 {
-		t.Fatalf("Items len = %d, want 2", len(page.Items))
-	}
-	if page.Items[0].Name != "w2" {
-		t.Errorf("Items[0].Name = %q, want %q", page.Items[0].Name, "w2")
-	}
-
-	// size is clamped, so an absurd request cannot ask for the whole table.
-	page, err = repo.Paginate[widget](ctx, 0, 10_000)
-	if err != nil {
-		t.Fatalf("Paginate: %v", err)
-	}
-	if page.Page != 1 {
-		t.Errorf("Page = %d, want 1 (clamped)", page.Page)
-	}
-	if page.Size != 100 {
-		t.Errorf("Size = %d, want 100 (clamped)", page.Size)
-	}
-}
-
-func TestBaseUpdateAndDelete(t *testing.T) {
-	repo := testRepo(t)
-	ctx := context.Background()
-
-	w := newWidget("alpha", "open")
-	if err := repo.Create[widget](ctx, w); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-
-	w.Status = "closed"
-	if err := repo.Update[widget](ctx, w); err != nil {
-		t.Fatalf("Update: %v", err)
-	}
-
-	got, err := repo.FindByID[widget](ctx, w.ID)
-	if err != nil {
-		t.Fatalf("FindByID: %v", err)
-	}
-	if got.Status != "closed" {
-		t.Errorf("Status = %q, want %q", got.Status, "closed")
-	}
-
-	if err := repo.Delete[widget](ctx, w.ID); err != nil {
-		t.Fatalf("Delete: %v", err)
-	}
-	if _, err := repo.FindByID[widget](ctx, w.ID); err == nil {
-		t.Error("FindByID after Delete succeeded, want not-found")
-	}
-}
-
-// Transaction is deliberately non-generic; the tx it hands back still exposes
-// the generic methods.
-func TestBaseTransactionRollsBack(t *testing.T) {
-	repo := testRepo(t)
+func TestWithTxRollsBackAndCommits(t *testing.T) {
+	repo, db := testRepo(t)
 	ctx := context.Background()
 
 	sentinel := errors.New("boom")
-
-	err := repo.Transaction(ctx, func(tx *Base) error {
-		if err := tx.Create[widget](ctx, newWidget("committed", "open")); err != nil {
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if _, err := repo.WithTx(tx).Create(ctx, &widget{Name: "rolled-back"}); err != nil {
 			return err
 		}
 		return sentinel
@@ -259,49 +513,144 @@ func TestBaseTransactionRollsBack(t *testing.T) {
 		t.Fatalf("Transaction error = %v, want %v", err, sentinel)
 	}
 
-	n, err := repo.Count[widget](ctx)
+	total, err := repo.Count(ctx)
 	if err != nil {
 		t.Fatalf("Count: %v", err)
 	}
-	if n != 0 {
-		t.Errorf("Count after rollback = %d, want 0", n)
+	if total != 0 {
+		t.Fatalf("Count after rollback = %d, want 0", total)
 	}
-}
 
-func TestBaseTransactionCommits(t *testing.T) {
-	repo := testRepo(t)
-	ctx := context.Background()
-
-	err := repo.Transaction(ctx, func(tx *Base) error {
-		return tx.Create[widget](ctx, newWidget("committed", "open"))
-	})
-	if err != nil {
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		_, err := repo.WithTx(tx).Create(ctx, &widget{Name: "committed"})
+		return err
+	}); err != nil {
 		t.Fatalf("Transaction: %v", err)
 	}
 
-	n, err := repo.Count[widget](ctx)
+	total, err = repo.Count(ctx)
 	if err != nil {
 		t.Fatalf("Count: %v", err)
 	}
-	if n != 1 {
-		t.Errorf("Count after commit = %d, want 1", n)
+	if total != 1 {
+		t.Errorf("Count after commit = %d, want 1", total)
 	}
 }
 
-// The lazy resolver exists because the pool is opened after providers run.
-func TestNewResolvesHandleLazily(t *testing.T) {
-	calls := 0
-	repo := New(func() *gorm.DB {
-		calls++
-		return nil
+// UseTxIfExist is what lets a service pass one context down a call chain and
+// have every repository join the same transaction without threading a handle.
+func TestUseTxIfExist(t *testing.T) {
+	repo, db := testRepo(t)
+	ctx := context.Background()
+
+	if got := repo.UseTxIfExist(ctx); got != repo {
+		t.Errorf("UseTxIfExist without a transaction returned %p, want the receiver %p", got, repo)
+	}
+
+	sentinel := errors.New("boom")
+	err := db.Transaction(func(tx *gorm.DB) error {
+		txCtx := dbtx.WrapTxWithCtx(ctx, tx)
+
+		if _, err := repo.UseTxIfExist(txCtx).Create(txCtx, &widget{Name: "in-tx"}); err != nil {
+			return err
+		}
+
+		// Inside the transaction the write is visible…
+		inTx, err := repo.UseTxIfExist(txCtx).Count(txCtx)
+		if err != nil {
+			return err
+		}
+		if inTx != 1 {
+			t.Errorf("Count inside the transaction = %d, want 1", inTx)
+		}
+		return sentinel
 	})
-
-	if calls != 0 {
-		t.Errorf("resolver called %d times during New, want 0", calls)
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("Transaction error = %v, want %v", err, sentinel)
 	}
 
-	_ = repo.handle()
-	if calls != 1 {
-		t.Errorf("resolver called %d times, want 1", calls)
+	// …and gone once it rolls back.
+	total, err := repo.Count(ctx)
+	if err != nil {
+		t.Fatalf("Count: %v", err)
 	}
+	if total != 0 {
+		t.Errorf("Count after rollback = %d, want 0", total)
+	}
+}
+
+// Tx is implemented on the struct but left out of IBaseRepository, so it is
+// only reachable through the concrete type.
+func TestTxIsStructOnly(t *testing.T) {
+	repo, _ := testRepo(t)
+	ctx := context.Background()
+
+	concrete, ok := repo.(*BaseRepository[widget])
+	if !ok {
+		t.Fatalf("NewBaseRepository returned %T, want *BaseRepository[widget]", repo)
+	}
+
+	sentinel := errors.New("boom")
+	err := concrete.Tx(ctx, func(r IBaseRepository[widget]) error {
+		if _, err := r.Create(ctx, &widget{Name: "in-tx"}); err != nil {
+			return err
+		}
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("Tx error = %v, want %v", err, sentinel)
+	}
+
+	total, err := repo.Count(ctx)
+	if err != nil {
+		t.Fatalf("Count: %v", err)
+	}
+	if total != 0 {
+		t.Errorf("Count after rollback = %d, want 0", total)
+	}
+}
+
+// The generic point of the type: one implementation, any entity. A generic
+// helper drives both models through the same code path, which only compiles if
+// every method signature is expressed in terms of T.
+//
+// The helper has to be a package-level function: Go 1.27 added type parameters
+// on *methods*, but a function literal still may not declare any, so this can't
+// be a closure inside the test.
+func roundTripEntity[T any](t *testing.T, db *gorm.DB, record *T) {
+	t.Helper()
+
+	ctx := context.Background()
+	repo := NewBaseRepository[T](db)
+
+	created, err := repo.Create(ctx, record)
+	if err != nil {
+		t.Fatalf("Create[%T]: %v", record, err)
+	}
+	if created != record {
+		t.Errorf("Create[%T] returned a different pointer than it was given", record)
+	}
+
+	rows, err := repo.GetMany(ctx)
+	if err != nil {
+		t.Fatalf("GetMany[%T]: %v", record, err)
+	}
+	if len(rows) != 1 {
+		t.Errorf("GetMany[%T] len = %d, want 1", record, len(rows))
+	}
+
+	total, err := repo.Count(ctx)
+	if err != nil {
+		t.Fatalf("Count[%T]: %v", record, err)
+	}
+	if total != 1 {
+		t.Errorf("Count[%T] = %d, want 1", record, total)
+	}
+}
+
+func TestGenericAcrossEntities(t *testing.T) {
+	db := testDB(t, &widget{}, &gadget{})
+
+	roundTripEntity(t, db, &widget{Name: "alpha"})
+	roundTripEntity(t, db, &gadget{Label: "beta"})
 }
