@@ -9,6 +9,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 	"github.com/pivotkernel/gothend/app/middleware"
+	"github.com/pivotkernel/gothend/app/middleware/echomw"
 	"github.com/pivotkernel/gothend/app/router"
 	"github.com/pivotkernel/gothend/internal/config"
 	"go.uber.org/zap"
@@ -18,7 +19,7 @@ func testServer(port int) *Server {
 	cfg := &config.Config{App: &config.App{Host: "127.0.0.1", Port: port}}
 	e := echo.New()
 	e.GET("/test", func(c *echo.Context) error { return c.NoContent(204) })
-	return NewServer(Params{Config: cfg, Echo: e, Middleware: middleware.NewMiddleware(e, cfg, zap.NewNop()), Router: router.NewRouter(router.RouterParams{}), Log: zap.NewNop()})
+	return NewServer(Params{Config: cfg, Echo: e, Middleware: echomw.NewMiddleware(e, cfg, zap.NewNop(), middleware.NewChain(middleware.ChainParams{})), Router: router.NewRouter(router.RouterParams{}), Log: zap.NewNop()})
 }
 
 func TestStartContextDoesNotStopHTTP(t *testing.T) {

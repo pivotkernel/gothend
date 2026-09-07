@@ -2,16 +2,26 @@ package service
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"sync"
 	"unicode/utf8"
 	"uuid"
 
 	"github.com/pivotkernel/gothend/app/dto"
+	apperror "github.com/pivotkernel/gothend/app/errors"
 )
 
-var ErrInvalidTodoText = errors.New("text must contain between 1 and 256 characters")
+// ErrInvalidTodoText is an *apperror.Error rather than a bare errors.New so its
+// classification travels with it. Every transport resolves it through
+// apperror.Resolve, so this one declaration is what makes the same failure a
+// 400 over REST, codes.InvalidArgument over gRPC, and `extensions.code: -2`
+// over GraphQL — with no per-handler mapping anywhere.
+//
+// errors.Is still matches it, so callers that need to branch on it can.
+var ErrInvalidTodoText = apperror.NewError(
+	apperror.ErrValidationError,
+	apperror.Message("text must contain between 1 and 256 characters"),
+)
 
 // TodoService is the shared application example. Fx provides one instance to
 // all transports. Its in-memory state resets on restart; replace it with a

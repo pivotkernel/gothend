@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	appgrpc "github.com/pivotkernel/gothend/app/grpc"
+	"github.com/pivotkernel/gothend/app/middleware/grpcmw"
 	"github.com/pivotkernel/gothend/internal/config"
 	"go.uber.org/fx"
 	"go.uber.org/zap"
@@ -22,7 +23,12 @@ type Params struct {
 	Config    *config.Config
 	Log       *zap.Logger
 	Shutdown  fx.Shutdowner
-	Handlers  []appgrpc.Handler `group:"grpc-handlers"`
+
+	// Interceptor is the gRPC end of the request pipeline shared with HTTP and
+	// GraphQL — see app/middleware/grpcmw.
+	Interceptor *grpcmw.Interceptor
+
+	Handlers []appgrpc.Handler `group:"grpc-handlers"`
 }
 
 type Server struct {
@@ -50,10 +56,7 @@ func (s *Server) start(ctx context.Context) error {
 		return fmt.Errorf("listen grpc: %w", err)
 	}
 	s.listener = lis
-	s.server = grpc.NewServer(
-		grpc.ChainUnaryInterceptor(unaryInterceptor(s.params.Log)),
-		grpc.ChainStreamInterceptor(streamInterceptor(s.params.Log)),
-	)
+	s.server = grpc.NewServer(s.params.Interceptor.ServerOptions()...)
 	for _, handler := range s.params.Handlers {
 		handler.Register(s.server)
 	}

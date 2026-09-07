@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v5"
-	"github.com/pivotkernel/gothend/app/middleware"
+	"github.com/pivotkernel/gothend/app/middleware/echomw"
 	"github.com/pivotkernel/gothend/app/router"
 	"github.com/pivotkernel/gothend/internal/config"
 	"github.com/pivotkernel/gothend/internal/request"
@@ -23,7 +23,7 @@ type Params struct {
 	Lc         fx.Lifecycle
 	Config     *config.Config
 	Echo       *echo.Echo
-	Middleware *middleware.Middleware
+	Middleware *echomw.Middleware
 	Router     *router.Router
 	Log        *zap.Logger
 	Shutdown   fx.Shutdowner

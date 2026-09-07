@@ -1,7 +1,6 @@
 package todo
 
 import (
-	"errors"
 	"net/http"
 
 	"github.com/labstack/echo/v5"
@@ -27,10 +26,11 @@ func (h *Handler) Create() *router.Route {
 			if err := c.Bind(&input); err != nil {
 				return apperror.ErrBadRequest
 			}
+			// Service errors carry their own classification, so returning
+			// them unchanged is enough — echomw.ErrorHandler resolves and
+			// renders. Mapping them here is what used to make REST, gRPC and
+			// GraphQL disagree about the same failure.
 			item, err := h.todos.Create(c.Request().Context(), input)
-			if errors.Is(err, service.ErrInvalidTodoText) {
-				return apperror.NewError(apperror.ErrValidationError, apperror.Message(err.Error()))
-			}
 			if err != nil {
 				return err
 			}

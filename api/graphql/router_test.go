@@ -157,3 +157,41 @@ func TestRequestLimits(t *testing.T) {
 		t.Fatal("expected body size error")
 	}
 }
+
+func TestProtocolErrorDiagnostics(t *testing.T) {
+	for _, tt := range []struct{ query, code, message string }{
+		{"{", "GRAPHQL_PARSE_FAILED", "Expected"},
+		{"{ missingField }", "GRAPHQL_VALIDATION_FAILED", "Cannot query field"},
+	} {
+		t.Run(tt.code, func(t *testing.T) {
+			body, err := json.Marshal(map[string]string{"query": tt.query})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/custom/graphql", strings.NewReader(string(body)))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			testServer(true, false).ServeHTTP(rec, req)
+			var result struct {
+				Errors []struct {
+					Message    string
+					Locations  []json.RawMessage
+					Extensions struct {
+						Code   string
+						Status int
+					}
+				}
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if rec.Code != http.StatusUnprocessableEntity || len(result.Errors) == 0 {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body)
+			}
+			got := result.Errors[0]
+			if got.Extensions.Code != tt.code || got.Extensions.Status != http.StatusUnprocessableEntity || !strings.Contains(got.Message, tt.message) || len(got.Locations) == 0 {
+				t.Fatalf("protocol diagnostic lost: %s", rec.Body)
+			}
+		})
+	}
+}

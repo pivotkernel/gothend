@@ -1,8 +1,14 @@
 package grpc
 
-import "go.uber.org/fx"
+import (
+	"github.com/pivotkernel/gothend/app/middleware/grpcmw"
+	"go.uber.org/fx"
+)
 
 var Module = fx.Module("grpc",
+	// The gRPC end of the shared pipeline, plus the gRPC-only transport limits.
+	fx.Provide(grpcmw.NewInterceptor),
+
 	fx.Provide(NewServer),
 	fx.Invoke(func(s *Server) { s.SetupLifecycle() }),
 )

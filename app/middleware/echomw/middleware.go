@@ -1,4 +1,4 @@
-package middleware
+package echomw
 
 import (
 	"context"
@@ -8,35 +8,52 @@ import (
 
 	appctx "github.com/pivotkernel/gothend/app/context"
 	apperror "github.com/pivotkernel/gothend/app/errors"
+	"github.com/pivotkernel/gothend/app/middleware"
 	"github.com/pivotkernel/gothend/internal/config"
 
 	"github.com/labstack/echo/v5"
-	"github.com/labstack/echo/v5/middleware"
+	echomiddleware "github.com/labstack/echo/v5/middleware"
 	"go.uber.org/zap"
 )
 
 type Middleware struct {
-	app *echo.Echo
-	cfg *config.Config
-	log *zap.Logger
+	app   *echo.Echo
+	cfg   *config.Config
+	log   *zap.Logger
+	chain *middleware.Chain
 }
 
-func NewMiddleware(app *echo.Echo, cfg *config.Config, log *zap.Logger) *Middleware {
+func NewMiddleware(app *echo.Echo, cfg *config.Config, log *zap.Logger, chain *middleware.Chain) *Middleware {
 	return &Middleware{
-		app: app,
-		cfg: cfg,
-		log: log,
+		app:   app,
+		cfg:   cfg,
+		log:   log,
+		chain: chain,
 	}
 }
 
+// Register installs the HTTP chain.
+//
+// Two kinds of thing are registered here, and the distinction is the whole
+// design: RequestContext is a thin adapter over behaviour shared with gRPC and
+// GraphQL, while everything after it is HTTP-only by nature — there is no CORS
+// preflight, no gzip Content-Encoding and no X-Frame-Options on an RPC stream.
+// Adding a cross-cutting concern to this list, rather than as a
+// middleware.Policy, is what causes the two transports to drift apart.
 func (m *Middleware) Register() {
-	// Pre-middleware runs before routing
+	m.log.Info("request pipeline", zap.Strings("policies", m.chain.Names()))
+
+	// Pre-middleware runs before routing.
 	m.app.Pre(
-		appctx.Middleware(m.cfg),
+		RequestContext(m.cfg, m.chain),
 	)
 
+	// Runs first in the Use chain: the router has matched by now, so the log
+	// line can carry the route template instead of the raw URI.
+	m.app.Use(RoutePath())
+
 	// Security headers — sets X-Content-Type-Options, X-XSS-Protection, etc.
-	m.app.Use(middleware.SecureWithConfig(middleware.SecureConfig{
+	m.app.Use(echomiddleware.SecureWithConfig(echomiddleware.SecureConfig{
 		XSSProtection:         "1; mode=block",
 		ContentTypeNosniff:    "nosniff",
 		XFrameOptions:         "SAMEORIGIN",
@@ -45,10 +62,10 @@ func (m *Middleware) Register() {
 	}))
 
 	// CORS Middleware
-	m.app.Use(middleware.CORS("*"))
+	m.app.Use(echomiddleware.CORS("*"))
 
 	// Gzip — compress responses larger than the default threshold.
-	m.app.Use(middleware.GzipWithConfig(middleware.GzipConfig{
+	m.app.Use(echomiddleware.GzipWithConfig(echomiddleware.GzipConfig{
 		Level: 5,
 	}))
 
@@ -57,10 +74,10 @@ func (m *Middleware) Register() {
 	// Echo v5 hands this ErrorHandler *every* error from the chain, not just
 	// deadline breaches — the DeadlineExceeded check lives in the default
 	// handler. Overriding it without re-checking would relabel every error as a
-	// timeout, so pass anything else through untouched for appctx.ErrorHandler
-	// to render.
-	m.app.Use(middleware.ContextTimeoutWithConfig(middleware.ContextTimeoutConfig{
-		Timeout: 60 * time.Second,
+	// timeout, so pass anything else through untouched for ErrorHandler to
+	// render.
+	m.app.Use(echomiddleware.ContextTimeoutWithConfig(echomiddleware.ContextTimeoutConfig{
+		Timeout: middleware.DefaultRequestTimeout,
 		ErrorHandler: func(c *echo.Context, err error) error {
 			if errors.Is(err, context.DeadlineExceeded) {
 				return apperror.ErrRequestTimeout
@@ -71,10 +88,11 @@ func (m *Middleware) Register() {
 
 	// Rate limiter — in-memory, per-IP.
 	// Swap NewRateLimiterMemoryStore for a Redis-backed store in multi-replica deploys.
-	m.app.Use(middleware.RateLimiter(middleware.NewRateLimiterMemoryStore(100)))
+	m.app.Use(echomiddleware.RateLimiter(echomiddleware.NewRateLimiterMemoryStore(100)))
 
 	// Body size limit — rejects payloads larger than 2 MB.
-	m.app.Use(middleware.BodyLimit(2 << 20)) // 2 MiB
+	// The gRPC equivalent is grpc.MaxRecvMsgSize, set in grpcmw.ServerOptions.
+	m.app.Use(echomiddleware.BodyLimit(2 << 20)) // 2 MiB
 
 	// Profiler labels, only when the pprof endpoints are exposed.
 	if m.cfg.API.Admin.Pprof {
@@ -89,9 +107,10 @@ func (m *Middleware) Register() {
 // leaked by a handler names the route that spawned it instead of showing a bare
 // stack. (Opt out of the traceback half with GODEBUG=tracebacklabels=0.)
 //
-// This has to run in the Use chain rather than alongside appctx.Middleware:
-// appctx is registered with Pre, which executes before the router has matched,
-// where c.Path() is still empty. Here the route template is available.
+// Like RoutePath, this has to run in the Use chain rather than alongside
+// RequestContext: RequestContext is registered with Pre, which executes before
+// the router has matched, where c.Path() is still empty. Here the route
+// template is available.
 func UseProfilerLabels() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) (err error) {
@@ -114,23 +133,27 @@ func UseProfilerLabels() echo.MiddlewareFunc {
 }
 
 // WithKeyAuth returns a key-auth middleware that validates tokens against the
-// provided lookup function.  Returns apperror.ErrInvalidToken
+// provided lookup function. Returns apperror.ErrInvalidToken.
 //
-//	api.Group("/internal", middleware.WithKeyAuth(func(c *echo.Context, key string, _ middleware.ExtractorSource) (bool, error) {
+//	api.Group("/internal", echomw.WithKeyAuth(func(c *echo.Context, key string, _ echomiddleware.ExtractorSource) (bool, error) {
 //	    return key == cfg.Auth.APIKey, nil
 //	}))
-func WithKeyAuth(validator middleware.KeyAuthValidator) echo.MiddlewareFunc {
-	return middleware.KeyAuthWithConfig(middleware.KeyAuthConfig{
+//
+// Reach for this only for HTTP-only edges. Authentication that must also cover
+// gRPC or GraphQL belongs in a middleware.Policy, so all three transports share
+// one implementation — see app/middleware/policy.go.
+func WithKeyAuth(validator echomiddleware.KeyAuthValidator) echo.MiddlewareFunc {
+	return echomiddleware.KeyAuthWithConfig(echomiddleware.KeyAuthConfig{
 		Validator: validator,
 		ErrorHandler: func(c *echo.Context, err error) error {
-			return appctx.ErrorHandler(c, apperror.ErrInvalidToken)
+			return ErrorHandler(c, apperror.ErrInvalidToken)
 		},
 	})
 }
 
 // WithTimeout returns a per-route context-timeout middleware.
 //
-//	api.Group("/export", middleware.WithTimeout(5*time.Minute))
+//	api.Group("/export", echomw.WithTimeout(5*time.Minute))
 func WithTimeout(d time.Duration) echo.MiddlewareFunc {
-	return middleware.ContextTimeout(d)
+	return echomiddleware.ContextTimeout(d)
 }

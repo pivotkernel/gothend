@@ -78,6 +78,17 @@ func Suffix(suffix string) Option {
 	}
 }
 
+// Clone returns a shallow copy of err, detached from the package sentinels.
+func Clone(err *Error) *Error {
+	if err == nil {
+		return nil
+	}
+
+	nErr := new(Error)
+	*nErr = *err
+	return nErr
+}
+
 /*
 this clone original error and apply modification change
 by default error will be translated when response

@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,30 +15,50 @@ import (
 	graphqlapi "github.com/pivotkernel/gothend/api/graphql"
 	grpcapi "github.com/pivotkernel/gothend/api/grpc"
 	v1 "github.com/pivotkernel/gothend/api/v1"
+	appctx "github.com/pivotkernel/gothend/app/context"
 	"github.com/pivotkernel/gothend/app/dto"
+	apperror "github.com/pivotkernel/gothend/app/errors"
 	appgrpc "github.com/pivotkernel/gothend/app/grpc"
+	"github.com/pivotkernel/gothend/app/middleware"
+	"github.com/pivotkernel/gothend/app/middleware/echomw"
+	"github.com/pivotkernel/gothend/app/middleware/grpcmw"
 	"github.com/pivotkernel/gothend/app/router"
 	"github.com/pivotkernel/gothend/app/service"
 	"github.com/pivotkernel/gothend/internal/config"
+	httpecho "github.com/pivotkernel/gothend/internal/server/http/echo"
 	pb "github.com/pivotkernel/gothend/proto/todo/v1"
 	"go.uber.org/fx"
+	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 )
 
 // Exercise real Fx modules and protobuf serialization, without external storage
-// or TCP ports, to prove that all transports share one application service.
+// or TCP ports, to prove that all transports share one application service —
+// and one request pipeline. Both halves are wired exactly as production wires
+// them: echomw and grpcmw over a single middleware.Chain.
 func TestSharedTodosAcrossTransports(t *testing.T) {
-	e := echo.New()
-	transport := grpc.NewServer()
-	defer transport.Stop()
 	cfg := &config.Config{
+		App:     &config.App{Name: "todo-test", Environment: config.Testing},
 		API:     config.APIConfig{BasePath: "/api", V1: config.APIVersioning{Enable: true, BasePath: "/v1"}},
 		GraphQL: config.GraphQLConfig{Enable: true},
 	}
+
+	// One chain, two adapters. Anything registered here reaches REST, GraphQL
+	// and gRPC alike.
+	chain := middleware.NewChain(middleware.ChainParams{
+		Policies: []middleware.Policy{middleware.NewDatetimePolicy(zap.NewNop(), cfg)},
+	})
+
+	e := httpecho.New()
+	echomw.NewMiddleware(e, cfg, zap.NewNop(), chain).Register()
+
+	transport := grpc.NewServer(grpcmw.NewInterceptor(cfg, zap.NewNop(), chain).ServerOptions()...)
+	defer transport.Stop()
 	type params struct {
 		fx.In
 		Router   *router.Router
@@ -130,15 +151,102 @@ func TestSharedTodosAcrossTransports(t *testing.T) {
 		t.Fatalf("gRPC -> GraphQL: %+v", graph)
 	}
 
-	// All transports reject the same invalid application input.
-	if code := request(http.MethodPost, "/api/v1/todos", `{"text":" "}`, nil); code != 400 {
+	// One classification, three renderings. service.ErrInvalidTodoText is
+	// declared once as an *apperror.Error; nothing in any handler maps it. Each
+	// transport must still report the same application error code, or the
+	// shared pipeline is not actually shared.
+	wantCode := apperror.ErrValidationError.ErrorCode
+
+	var restErr struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	if code := request(http.MethodPost, "/api/v1/todos", `{"text":" "}`, &restErr); code != http.StatusBadRequest {
 		t.Fatalf("REST validation status: %d", code)
 	}
-	request(http.MethodPost, "/api/graphql", `{"query":"mutation { createTodo(input: {text: \" \"}) { id } }"}`, &graph)
-	if len(graph.Errors) == 0 {
+	if restErr.Code != wantCode {
+		t.Fatalf("REST error code = %d, want %d", restErr.Code, wantCode)
+	}
+
+	var graphErr struct {
+		Errors []struct {
+			Extensions struct {
+				Code   int `json:"code"`
+				Status int `json:"status"`
+			} `json:"extensions"`
+		} `json:"errors"`
+	}
+	request(http.MethodPost, "/api/graphql", `{"query":"mutation { createTodo(input: {text: \" \"}) { id } }"}`, &graphErr)
+	if len(graphErr.Errors) == 0 {
 		t.Fatal("GraphQL accepted blank text")
 	}
-	if _, err := client.CreateTodo(ctx, &pb.CreateTodoRequest{Text: " "}); status.Code(err) != codes.InvalidArgument {
+	if got := graphErr.Errors[0].Extensions.Code; got != wantCode {
+		t.Fatalf("GraphQL error code = %d, want %d", got, wantCode)
+	}
+	if got := graphErr.Errors[0].Extensions.Status; got != http.StatusBadRequest {
+		t.Fatalf("GraphQL error status = %d, want %d", got, http.StatusBadRequest)
+	}
+
+	var trailer metadata.MD
+	if _, err := client.CreateTodo(ctx, &pb.CreateTodoRequest{Text: " "}, grpc.Trailer(&trailer)); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("gRPC validation: %v", err)
+	}
+	if got := trailer.Get("x-error-code"); len(got) == 0 || got[0] != strconv.Itoa(wantCode) {
+		t.Fatalf("gRPC error code trailer = %v, want [%d]", got, wantCode)
+	}
+}
+
+// Correlation is the other half of a shared pipeline: a request ID must be
+// issued on both transports, and an inbound one adopted rather than replaced,
+// so one filter follows a call across them.
+func TestRequestIDSpansTransports(t *testing.T) {
+	cfg := &config.Config{
+		App: &config.App{Name: "id-test", Environment: config.Testing},
+		API: config.APIConfig{BasePath: "/api", V1: config.APIVersioning{Enable: true, BasePath: "/v1"}},
+	}
+	chain := middleware.NewChain(middleware.ChainParams{})
+
+	e := httpecho.New()
+	echomw.NewMiddleware(e, cfg, zap.NewNop(), chain).Register()
+	e.GET("/echo-id", func(c *echo.Context) error {
+		return c.String(http.StatusOK, appctx.RequestID(c.Request().Context()))
+	})
+
+	const inbound = "01234567-89ab-7def-8000-000000000000"
+
+	// Generated when absent, and surfaced to the caller.
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/echo-id", nil))
+	if rec.Body.String() == "" {
+		t.Fatal("no request id in handler context")
+	}
+	if got := rec.Header().Get(appctx.HeaderRequestID); got != rec.Body.String() {
+		t.Fatalf("response header %q != handler id %q", got, rec.Body.String())
+	}
+
+	// Adopted when supplied.
+	req := httptest.NewRequest(http.MethodGet, "/echo-id", nil)
+	req.Header.Set(appctx.HeaderRequestID, inbound)
+	rec = httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	if rec.Body.String() != inbound {
+		t.Fatalf("http id = %q, want the inbound %q", rec.Body.String(), inbound)
+	}
+
+	// The gRPC adapter reads the same key out of metadata.
+	interceptor := grpcmw.NewInterceptor(cfg, zap.NewNop(), chain)
+	grpcCtx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(appctx.HeaderRequestID, inbound))
+
+	var seen string
+	if _, err := interceptor.Unary()(grpcCtx, nil,
+		&grpc.UnaryServerInfo{FullMethod: "/todo.v1.TodoService/ListTodos"},
+		func(ctx context.Context, _ any) (any, error) {
+			seen = appctx.RequestID(ctx)
+			return nil, nil
+		}); err != nil {
+		t.Fatal(err)
+	}
+	if seen != inbound {
+		t.Fatalf("grpc id = %q, want the inbound %q", seen, inbound)
 	}
 }

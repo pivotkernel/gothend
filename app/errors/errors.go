@@ -14,6 +14,12 @@ Redirection messages (300 – 399)
 Client error responses (400 – 499)
 Server error responses (500 – 599)
 */
+// StatusClientClosedRequest is nginx's non-standard 499, used when the caller
+// goes away before the handler finishes. It exists so a client disconnect lands
+// outside the 5xx band and logs as a warning rather than a server error — see
+// RequestContext.PrintLog.
+const StatusClientClosedRequest = 499
+
 func newError(httpCode int, errorCode int, message string) *Error {
 	if _, exists := errorByCode[errorCode]; exists {
 		// If the error code already exists, return an error.
@@ -56,6 +62,7 @@ var (
 	ErrRouteNotFound    = newError(http.StatusNotFound, -12, "route_not_found")
 	ErrRequestTimeout   = newError(http.StatusServiceUnavailable, -13, "request_timeout")
 	ErrMethodNotAllowed = newError(http.StatusMethodNotAllowed, -14, "method_not_allowed")
+	ErrRequestCanceled  = newError(StatusClientClosedRequest, -15, "request_canceled")
 
 	// users
 	ErrPasswordValidationError = newError(http.StatusBadRequest, -501, "wrong_password")

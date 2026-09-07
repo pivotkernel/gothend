@@ -10,7 +10,12 @@ import (
 
 func NewModule() fx.Option {
 	return fx.Module("app-module",
-		fx.Provide(middleware.NewMiddleware),
+		// The shared, transport-neutral request pipeline. Every policy
+		// registered here runs behind REST, GraphQL and gRPC alike; the
+		// per-transport adapters that invoke it are provided by their own
+		// server modules (internal/server/http, internal/server/grpc).
+		fx.Provide(middleware.NewChain),
+		middleware.ProvidePolicy(middleware.NewDatetimePolicy),
 
 		// Repositories are registered per entity — see NewRepository.
 		//

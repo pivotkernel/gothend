@@ -11,6 +11,7 @@ import (
 	"github.com/99designs/gqlgen/graphql/playground"
 	"github.com/labstack/echo/v5"
 	"github.com/pivotkernel/gothend/api/graphql/graph"
+	"github.com/pivotkernel/gothend/app/middleware/gqlmw"
 	"github.com/pivotkernel/gothend/app/router"
 	"github.com/pivotkernel/gothend/internal/config"
 	"github.com/vektah/gqlparser/v2/ast"
@@ -37,7 +38,26 @@ func (r *Router) Register(_ context.Context) {
 	srv.AddTransport(transport.GET{})
 	srv.AddTransport(transport.POST{})
 	srv.SetQueryCache(lru.New[*ast.QueryDocument](1000))
+
+	// GraphQL rides the Echo chain, so it already has the shared request
+	// context, request ID, security headers, rate limit and log line. What it
+	// does not inherit is granularity — one POST is N operations over M
+	// resolvers — so operation-level concerns are wired here instead.
+	//
+	// FixedComplexityLimit is the per-operation counterpart of the HTTP edge's
+	// BodyLimit: a 1 MiB body cap says nothing about how much work the query
+	// inside it asks for.
 	srv.Use(extension.FixedComplexityLimit(100))
+
+	// Names the operation on the shared request, so the HTTP log line reads
+	// `path=query Todos` rather than `path=/api/graphql` for every call.
+	srv.Use(gqlmw.Extension{})
+
+	// Routes resolver errors through apperror.Resolve, so `extensions.code`
+	// here means exactly what `code` means in the REST envelope, and the
+	// failure lands on the same structured log line.
+	srv.SetErrorPresenter(gqlmw.ErrorPresenter)
+	srv.SetRecoverFunc(gqlmw.Recover)
 	if r.cfg.GraphQL.Playground {
 		srv.Use(extension.Introspection{})
 	}

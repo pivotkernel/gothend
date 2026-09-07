@@ -159,10 +159,15 @@ projects already using 5432/6379.
 │
 ├── app/                              # application core
 │   ├── app.go                        # app.New() — assembles the fx container
-│   ├── module.go                     # shared providers (middleware)
-│   ├── context/request.go            # RequestContext · Middleware · ErrorHandler
-│   ├── errors/                       # sentinel errors + Error type
-│   ├── middleware/                   # global + per-route middleware
+│   ├── module.go                     # shared providers (policy chain, services)
+│   ├── context/request.go            # RequestContext · RequestInfo — transport-free
+│   ├── errors/                       # sentinel errors · Error type · Resolve
+│   ├── middleware/                   # shared request pipeline (see "Middleware")
+│   │   ├── policy.go                 # Policy · Chain — context-only, no transport
+│   │   ├── datetime.go               # DatetimePolicy — runs on all transports
+│   │   ├── echomw/                   # Echo adapter + HTTP-only edge stack
+│   │   ├── grpcmw/                   # gRPC interceptors + code mapping
+│   │   └── gqlmw/                    # gqlgen extension + error presenter
 │   ├── repository/                   # BaseRepository[T] — typed GORM repository
 │   └── router/                       # Handler · Route builder · Reflect · fx tags
 │
@@ -342,23 +347,107 @@ in the parser.
 ```
 [client request]
        │
-  appctx.Middleware   injects RequestContext · recovers panics · calls ErrorHandler
+  echomw.RequestContext   appctx.Start → policy chain → recover → Fail → Finish
        │
-  Secure              OWASP security headers
-  CORS                cross-origin negotiation
-  Gzip                response compression
-  ContextTimeout      cancels requests after 60 s
-  RateLimiter         per-IP token bucket (100 req/s)
-  BodyLimit           rejects payloads > 2 MiB
+  Secure                  OWASP security headers        ┐
+  CORS                    cross-origin negotiation      │
+  Gzip                    response compression          │ HTTP-only edge:
+  ContextTimeout          cancels requests after 60 s   │ no meaning on gRPC
+  RateLimiter             per-IP token bucket (100/s)   │
+  BodyLimit               rejects payloads > 2 MiB      ┘
        │
   [route handler]
        │
-  defer (appctx.Middleware)
-       ├─ ErrorHandler  →  ParseError  →  writes JSON envelope
-       └─ PrintLog      →  Error (≥500) / Warn (4xx) / Info (2xx)
+  defer (echomw.RequestContext)
+       ├─ ErrorHandler  →  apperror.Resolve  →  response.Write (JSON envelope)
+       └─ Finish        →  Error (≥500) / Warn (4xx) / Info (2xx)
                                 │
                           MattermostCore  ←  goroutine, Error+ in prod/testing
 ```
+
+gRPC runs the same sequence through `grpcmw.Interceptor`, and GraphQL inherits
+the HTTP chain plus its own operation-level hooks. See
+[Middleware across protocols](#middleware-across-protocols).
+
+### Middleware across protocols
+
+Neither "one shared stack for everything" nor "a stack per protocol" is right.
+The split is by **layer**, not by transport: share the policy, duplicate only
+the plumbing.
+
+| Tier                   | Shared?                | What lives there                                                                       | Package                                  |
+| ---------------------- | ---------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------- |
+| **1. Transport edge**  | No, and shouldn't be   | CORS, gzip, security headers, `BodyLimit`; `MaxRecvMsgSize`, keepalive, TLS creds       | `echomw`, `grpcmw`                       |
+| **2. Policy core**     | Yes — one implementation | request identity, auth, tenancy, clock, deadline budget, log fields, error classification | `app/context`, `app/middleware`          |
+| **3. Adapters**        | Thin, per transport    | `echo.MiddlewareFunc`, `grpc.UnaryServerInterceptor`, `graphql.HandlerExtension`         | `echomw`, `grpcmw`, `gqlmw`              |
+
+Tier 1 cannot be shared because the concepts do not exist across transports —
+gzip and CORS are meaningless to an RPC stream; keepalive is meaningless to
+Echo. Unifying them yields an abstraction with `if transport == "http"` inside,
+which is worse than two files.
+
+Tier 2 must be shared, because that is where correctness and observability
+live. It is enforced, not just documented: `app/context`, `app/errors` and
+`app/middleware` import no transport package, and
+`app/middleware/boundary_test.go` fails the build if that ever changes.
+
+**Where does a new concern go?** If it reads or writes only `context.Context`,
+it is a `Policy` (tier 2). If it touches headers, status codes, or wire framing,
+it is tier 1/3.
+
+#### Writing a shared policy
+
+A `Policy` is cross-cutting behaviour as a pure context transformation. The same
+instance runs behind REST, GraphQL and gRPC:
+
+```go
+type Policy interface {
+    Name() string
+    Apply(ctx context.Context, info appctx.RequestInfo) (context.Context, error)
+}
+```
+
+`appctx.RequestInfo` is the transport-shaped half of a request reduced to what
+every protocol can answer — method, route identity, protocol, remote IP, host,
+and `Param` for header/metadata/query lookups. Returning an error aborts the
+request; each adapter renders it in its own format, so a policy returning
+`apperror.ErrUnauthenticated` becomes a 401 over HTTP and
+`codes.Unauthenticated` over gRPC without knowing either exists.
+
+Register it once and all three transports pick it up:
+
+```go
+// app/module.go
+middleware.ProvidePolicy(middleware.NewAuthPolicy)
+```
+
+`middleware.NewDatetimePolicy` is the worked example. Authentication is the
+next concern that belongs here — writing it as HTTP middleware is what makes
+gRPC quietly unauthenticated.
+
+#### What each adapter owns
+
+```
+app/middleware/
+├── policy.go     Policy · Chain · DefaultRequestTimeout   ← tier 2, no transport imports
+├── datetime.go   DatetimePolicy                            ← tier 2
+├── echomw/       RequestContext · ErrorHandler              ← tier 3
+│                 Secure · CORS · Gzip · RateLimiter · BodyLimit · UseProfilerLabels
+├── grpcmw/       Unary · Stream · ServerOptions             ← tier 3
+│                 Resolve · Code · HTTPCode (apperror ↔ gRPC codes)
+└── gqlmw/        Extension · ErrorPresenter · Recover       ← tier 3
+```
+
+Every adapter runs the same six steps — `appctx.Start`, policy chain, recover,
+`Fail`, render, `Finish` — so one request ID, one log shape and one error
+vocabulary span all three. `recover()` stays in each adapter because Go only
+reports a panic to a function that was itself deferred; `RequestContext.Panic`
+takes the recovered value instead.
+
+The shared request budget is `middleware.DefaultRequestTimeout`. The *value* is
+shared; enforcement cannot be — Echo installs middleware that can also write a
+timeout response, `grpcmw` applies a context deadline. Keeping the number in one
+place is what stops the two from drifting.
 
 ### Dependency injection
 
@@ -376,8 +465,14 @@ server.Module
   ├─ http.Module                     Echo, router, HTTP lifecycle
   └─ grpc.Module                     gRPC lifecycle, health, reflection
 app.NewModule()
-  └─ middleware + service providers
+  ├─ middleware.NewChain             shared request pipeline
+  ├─ middleware.NewDatetimePolicy    one Policy, all transports
+  └─ service.Module()                shared application services
 ```
+
+The transport adapters are provided by their own server modules —
+`echomw.NewMiddleware` in `http.Module`, `grpcmw.NewInterceptor` in
+`grpc.Module` — and both take the same `*middleware.Chain`.
 
 Storage starts before transports. Both listeners bind synchronously, so occupied
 ports fail startup. On shutdown, Fx drains gRPC and HTTP before closing storage;
@@ -444,18 +539,41 @@ return apperror.NewError(apperror.ErrNotFound,
     apperror.Join(dbErr))          // cause is appended to the message
 ```
 
-`ErrorHandler → response.ParseError` normalises everything:
+`apperror.Resolve` normalises everything, for every transport:
 
 | Incoming                                     | Becomes                                                   |
 | -------------------------------------------- | --------------------------------------------------------- |
+| `*apperror.Error` (including wrapped)        | used as-is, cloned                                        |
 | `validator.ValidationErrors`                 | `ErrValidationError` (400) with a readable field message  |
-| `*apperror.Error`                            | used as-is                                                |
-| anything implementing `echo.HTTPStatusCoder` | mapped to the closest sentinel, original status preserved |
-| anything else                                | `ErrUnknownError` (500)                                   |
+| `context.DeadlineExceeded`                   | `ErrRequestTimeout`                                       |
+| `context.Canceled`                           | `ErrRequestCanceled` (499) — a warning, not a 5xx page    |
+| anything with a `StatusCode() int` method    | mapped to the closest sentinel, original status preserved |
+| anything else                                | `ErrUnknownError` (500), cause logged but never sent      |
 
-That third row covers Echo's own errors — an unmatched route, a 413 from
+That fifth row covers Echo's own errors — an unmatched route, a 413 from
 `BodyLimit`, a 429 from `RateLimiter`. They are an unexported type, so they are
-resolved via `echo.StatusCode` rather than a type switch.
+resolved structurally via `errors.As` rather than a type switch. `app/errors`
+imports no transport package, which is what lets gRPC and GraphQL reach the same
+verdict without going through an HTTP-shaped code path.
+
+Each transport then renders that one verdict in its own vocabulary:
+
+| Transport | Rendered by            | Client sees                                     |
+| --------- | ---------------------- | ----------------------------------------------- |
+| REST      | `response.Write`       | `{"code": -9, "message": "not_found"}`          |
+| GraphQL   | `gqlmw.ErrorPresenter` | `extensions: { code: -9, status: 404 }`         |
+| gRPC      | `grpcmw.Resolve`       | `codes.NotFound` + `x-error-code: -9` trailer   |
+
+Declare service-level errors as `*apperror.Error` and every transport classifies
+them for free — no per-handler mapping:
+
+```go
+// app/service/todo.go
+var ErrInvalidTodoText = apperror.NewError(
+    apperror.ErrValidationError,
+    apperror.Message("text must contain between 1 and 256 characters"),
+)
+```
 
 Sentinels are defined in `app/errors/errors.go`:
 
@@ -474,6 +592,7 @@ Sentinels are defined in `app/errors/errors.go`:
 | `ErrRouteNotFound`    | -12  | 404  |
 | `ErrRequestTimeout`   | -13  | 503  |
 | `ErrMethodNotAllowed` | -14  | 405  |
+| `ErrRequestCanceled`  | -15  | 499  |
 
 Codes must be unique — `newError` panics at startup on a collision. The `-5xx`
 block holds the user-domain examples; delete them if your service has no users.
@@ -482,15 +601,25 @@ block holds the user-domain examples; delete them if your service has no users.
 
 ## Datetime mock (development only)
 
-Pass `mock_date` to override the current time for one request:
+`middleware.DatetimePolicy` seeds every request's clock. It is a shared Policy,
+so the override works on every transport: `?mock_date=` over HTTP, a `mock_date`
+metadata entry over gRPC.
 
 ```
 GET /api/v1/examples?mock_date=2024-01-15T09:00:00+07:00
 ```
 
-```go
-t := datetime.FromContext(c.Request().Context())
+```sh
+grpcurl -plaintext -H 'mock_date: 2024-01-15T09:00:00+07:00' \
+  -d '{"text":"hi"}' localhost:50051 todo.v1.TodoService/CreateTodo
 ```
+
+```go
+t := datetime.FromContext(ctx)
+```
+
+Ignored outside `APP_ENVIRONMENT=development`. An unparseable value is a
+validation error, rendered by whichever transport received it.
 
 ---
 
@@ -564,8 +693,14 @@ Embed the generated `pb.UnimplementedGreeterServer` in your handler and implemen
 its RPC methods. Include that feature module in `app.New` options. All grouped
 handlers register before serving. Transport lifecycle lives in
 `internal/server/grpc`; the application-facing registration contract lives in
-`app/grpc`. gRPC methods use protobuf responses and gRPC status errors, rather
-than the HTTP JSON envelope.
+`app/grpc`.
+
+Handlers return protobuf messages and **plain application errors** — not
+`status.Error`. `grpcmw.Interceptor` runs the shared request pipeline around
+every RPC and maps the error on the way out, so a handler never repeats the
+mapping its REST counterpart already does. An error that already carries a
+`*status.Status` is passed through unchanged, so calls into downstream gRPC
+services keep their codes.
 
 ### Run the Greeter example
 
@@ -628,7 +763,12 @@ uses SQLite and does not need external storage.
 ## GraphQL (gqlgen)
 
 GraphQL runs on the existing Echo HTTP server and shares its middleware and graceful
-shutdown. Enable it independently of REST and gRPC:
+shutdown — it is a route on Echo, not a separate transport, so it inherits the
+whole HTTP chain. What it does not inherit is granularity: one POST carries N
+operations over M resolvers, so operation-level concerns (complexity limit,
+operation naming, error presentation) are wired separately in
+`api/graphql/router.go` via `app/middleware/gqlmw`. Enable it independently of
+REST and gRPC:
 
 ```sh
 GRAPHQL_ENABLE=true GRAPHQL_PLAYGROUND_ENABLE=true just run
