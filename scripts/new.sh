@@ -73,7 +73,7 @@ echo
 
 perl -pi -e "s{^module \Q$OLD_MODULE\E\$}{module $NEW_MODULE}" go.mod
 
-FILES=$(grep -rl --include='*.go' --include='*.proto' -F "$OLD_MODULE" . || true)
+FILES=$(grep -rl --include='*.go' --include='*.proto' --include='gqlgen.yml' -F "$OLD_MODULE" . || true)
 if [ -n "$FILES" ]; then
   echo "$FILES" | xargs perl -pi -e "s{\Q$OLD_MODULE\E}{$NEW_MODULE}g"
   step "rewrote imports" "$(echo "$FILES" | wc -l | tr -d ' ') files"

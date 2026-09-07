@@ -61,7 +61,7 @@ proto-tools:
 
 # Regenerate checked-in protobuf bindings
 proto:
-    protoc --go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=paths=source_relative proto/greeter/v1/greeter.proto
+    protoc --go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=paths=source_relative proto/greeter/v1/greeter.proto proto/todo/v1/todo.proto
 
 # Call the gRPC example (start the API with GRPC_ENABLE=true first)
 grpc-example name="World":

@@ -14,13 +14,14 @@ import (
 	"github.com/labstack/echo/v5"
 	echomiddleware "github.com/labstack/echo/v5/middleware"
 	"github.com/pivotkernel/gothend/api/graphql/graph"
+	"github.com/pivotkernel/gothend/app/service"
 	"github.com/pivotkernel/gothend/internal/config"
 )
 
 func testServer(enabled, playground bool) *echo.Echo {
 	e := echo.New()
 	cfg := &config.Config{API: config.APIConfig{BasePath: "/custom"}, GraphQL: config.GraphQLConfig{Enable: enabled, Playground: playground}}
-	NewRouter(e, cfg, graph.NewResolver()).Register(context.Background())
+	NewRouter(e, cfg, graph.NewResolver(service.NewTodoService())).Register(context.Background())
 	return e
 }
 

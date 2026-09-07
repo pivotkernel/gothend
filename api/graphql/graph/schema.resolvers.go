@@ -7,25 +7,13 @@ package graph
 
 import (
 	"context"
-	"fmt"
-	"strings"
-	"unicode/utf8"
-	"uuid"
 
-	"github.com/pivotkernel/gothend/api/graphql/graph/model"
+	"github.com/pivotkernel/gothend/app/dto"
 )
 
 // CreateTodo is the resolver for the createTodo field.
-func (r *mutationResolver) CreateTodo(ctx context.Context, input model.NewTodo) (*model.Todo, error) {
-	text := strings.TrimSpace(input.Text)
-	if text == "" || utf8.RuneCountInString(text) > 256 {
-		return nil, fmt.Errorf("text must contain between 1 and 256 characters")
-	}
-	todo := &model.Todo{ID: uuid.NewV7().String(), Text: text}
-	r.mu.Lock()
-	r.todos = append(r.todos, todo)
-	r.mu.Unlock()
-	return todo, nil
+func (r *mutationResolver) CreateTodo(ctx context.Context, input dto.NewTodo) (*dto.Todo, error) {
+	return r.TodosService.Create(ctx, input)
 }
 
 // Hello is the resolver for the hello field.
@@ -34,12 +22,8 @@ func (r *queryResolver) Hello(ctx context.Context, name string) (string, error) 
 }
 
 // Todos is the resolver for the todos field.
-func (r *queryResolver) Todos(ctx context.Context) ([]*model.Todo, error) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	todos := make([]*model.Todo, len(r.todos))
-	copy(todos, r.todos)
-	return todos, nil
+func (r *queryResolver) Todos(ctx context.Context) ([]*dto.Todo, error) {
+	return r.TodosService.List(ctx)
 }
 
 // Mutation returns MutationResolver implementation.

@@ -16,8 +16,7 @@ func NewModule() fx.Option {
 		//
 		//	fx.Provide(NewRepository[model.User]),
 
-		// Service layer — wired in empty so adding a service is a one-line change
-		// in app/service/module.go alone.
+		// Shared application services are registered once for REST, GraphQL, and gRPC.
 		service.NewModule(),
 	)
 }

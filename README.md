@@ -665,7 +665,8 @@ curl http://localhost:3000/api/graphql \
   -d '{"query":"{ todos { id text done } }"}'
 ```
 
-Todos are held in memory and reset on restart. Blank text and text longer than 256
+Todos are shared across REST, GraphQL, and gRPC through one application service.
+They are held in memory and reset on restart. Blank text and text longer than 256
 characters are rejected. Responses use GraphQL's standard `data`/`errors` shape.
 The transport supports GET queries and JSON POST requests, with a 1 MiB request-body
 limit and an operation complexity limit of 100.
@@ -673,5 +674,100 @@ limit and an operation complexity limit of 100.
 Edit `api/graphql/graph/schema.graphqls`, then run `just graphql` (or
 `go generate ./api/graphql`). The [gqlgen](https://gqlgen.com/) generator is pinned
 as a Go tool in `go.mod`; generated bindings and models are committed so builds
-need no generation step. Implement new fields in `schema.resolvers.go` and inject
-services through `Resolver` and the Fx module in `api/graphql/router.go`.
+need no generation step. Implement new fields in `schema.resolvers.go`. Register shared services in
+`app/service/module.go`, then inject them through the GraphQL `Resolver` or the
+REST/gRPC handler constructors.
+
+
+### Sharing DTOs and services across transports
+
+The todo example uses the same application types and validation across all three
+APIs:
+
+| Layer | File | Responsibility |
+| --- | --- | --- |
+| Application DTOs | `app/dto/todo.go` | Shared `Todo` output and `NewTodo` input |
+| Application service | `app/service/todo.go` | Validation and concurrency-safe in-memory storage |
+| REST | `api/v1/todo/handler.go` | Bind JSON to DTOs and return the JSON response envelope |
+| GraphQL | `api/graphql/graph/schema.resolvers.go` | Pass bound DTOs directly to/from the service |
+| gRPC | `api/grpc/todo/handler.go` | Convert protobuf messages to/from application DTOs |
+| Protobuf contract | `proto/todo/v1/todo.proto` | Define RPCs and wire messages |
+
+Fx registers `TodoService` once in `app/service/module.go`. A todo created through
+one API is visible through the others in the same server process. The existing
+REST `/examples` and gRPC Greeter examples remain available.
+
+The DTO uses ordinary JSON tags:
+
+```go
+type Todo struct {
+    ID   string `json:"id"`
+    Text string `json:"text"`
+    Done bool   `json:"done"`
+}
+```
+
+`gqlgen.yml` binds GraphQL schema types to these existing Go types and reads the
+same tags:
+
+```yaml
+struct_tag: json
+models:
+  Todo:
+    model:
+      - github.com/pivotkernel/gothend/app/dto.Todo
+  NewTodo:
+    model:
+      - github.com/pivotkernel/gothend/app/dto.NewTodo
+```
+
+`just new` rewrites these module paths too. The GraphQL schema still defines the
+public fields and their nullability; JSON tags do not generate a schema. For
+separate GraphQL field names, use `struct_tag: gqlgen` and space-separated tags
+such as ``Name string `json:"name" gqlgen:"displayName"` ``, with a matching schema
+field. Keep database entities separate when their fields differ from public DTOs.
+
+Protobuf types are generated from `.proto` files with `just proto`. Do not add
+`grpc` tags or edit generated `.pb.go` files. The gRPC handler explicitly converts
+application DTOs:
+
+```go
+func toProto(item *dto.Todo) *pb.Todo {
+    return &pb.Todo{Id: item.ID, Text: item.Text, Done: item.Done}
+}
+```
+
+To try shared state, start all three transports:
+
+```sh
+GRAPHQL_ENABLE=true GRPC_ENABLE=true just run
+```
+
+Create via REST and list via GraphQL:
+
+```sh
+curl http://localhost:3000/api/v1/todos \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"Shared across APIs"}'
+
+curl http://localhost:3000/api/graphql \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"{ todos { id text done } }"}'
+```
+
+With `grpcurl` installed, use the local protobuf contract (reflection is not
+required) to list the same todos or create another:
+
+```sh
+grpcurl -plaintext -import-path . -proto proto/todo/v1/todo.proto \
+  localhost:50051 todo.v1.TodoService/ListTodos
+
+grpcurl -plaintext -import-path . -proto proto/todo/v1/todo.proto \
+  -d '{"text":"Created over gRPC"}' \
+  localhost:50051 todo.v1.TodoService/CreateTodo
+```
+
+The service trims text and validates 1–256 Unicode characters for every API.
+REST maps invalid text to HTTP 400, GraphQL returns an `errors` entry, and gRPC
+returns `InvalidArgument`. Both input and output DTOs are shared; error formatting
+stays in each transport.

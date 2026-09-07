@@ -2,6 +2,7 @@ package v1
 
 import (
 	"github.com/pivotkernel/gothend/api/v1/example"
+	"github.com/pivotkernel/gothend/api/v1/todo"
 	"github.com/pivotkernel/gothend/app/router"
 	"go.uber.org/fx"
 )
@@ -24,6 +25,7 @@ func Module() fx.Option {
 
 		// Handlers tagged into the v1-handler group.
 		router.ProvideV1Handler(example.NewHandler),
+		router.ProvideV1Handler(todo.NewHandler),
 
 		// Aggregate all AppHandler into a single ModuleRouter mounted at /api/v1.
 		router.AddRouter(NewRouter),

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pivotkernel/gothend/app/service"
 	"github.com/pivotkernel/gothend/internal/config"
 	"go.uber.org/fx"
 	"go.uber.org/zap"
@@ -22,7 +23,7 @@ func TestLifecycle(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		t.Run(map[bool]string{false: "disabled", true: "enabled"}[enabled], func(t *testing.T) {
 			var s *Server
-			app := fx.New(fx.NopLogger, fx.Supply(&config.Config{GRPC: config.GRPCConfig{Enable: enabled, Host: "127.0.0.1", Port: 0}}, zap.NewNop()), Module, grpcapi.Module, fx.Populate(&s))
+			app := fx.New(fx.NopLogger, fx.Supply(&config.Config{GRPC: config.GRPCConfig{Enable: enabled, Host: "127.0.0.1", Port: 0}}, zap.NewNop()), Module, service.NewModule(), grpcapi.Module, fx.Populate(&s))
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if err := app.Start(ctx); err != nil {

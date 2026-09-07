@@ -2,9 +2,7 @@ package service
 
 import "go.uber.org/fx"
 
-// NewModule returns a new fx.Option for the service module.
-// This module is a placeholder for service-level dependencies and can be used to
-// register service constructors.
+// NewModule registers application services once, shared by every transport.
 func NewModule() fx.Option {
-	return fx.Module("service-module")
+	return fx.Module("service-module", fx.Provide(NewTodoService))
 }

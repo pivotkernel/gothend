@@ -10,3 +10,13 @@ resolver:
   layout: follow-schema
   dir: api/graphql/graph
   package: graph
+
+# Bind GraphQL types to shared application DTOs using their JSON field names.
+struct_tag: json
+models:
+  Todo:
+    model:
+      - github.com/pivotkernel/gothend/app/dto.Todo
+  NewTodo:
+    model:
+      - github.com/pivotkernel/gothend/app/dto.NewTodo
