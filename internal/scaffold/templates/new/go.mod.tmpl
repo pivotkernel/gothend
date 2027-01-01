@@ -1,0 +1,25 @@
+module [[.Module]]
+
+go 1.27.0
+[[- if or .Replace .GraphQL]]
+
+require (
+[[- if .Replace]]
+	[[.Framework]] v0.0.0
+[[- end]]
+[[- if .GraphQL]]
+	github.com/99designs/gqlgen [[.GQLGenVersion]]
+[[- end]]
+)
+[[- end]]
+[[- if .GraphQL]]
+
+// gqlgen generates api/graphql/graph from the schema: `just graphql`.
+tool github.com/99designs/gqlgen
+[[- end]]
+[[- if .Replace]]
+
+// Builds against a local framework checkout. Drop this line and run
+// `go get [[.Framework]]@latest` to depend on a release instead.
+replace [[.Framework]] => [[.Replace]]
+[[- end]]

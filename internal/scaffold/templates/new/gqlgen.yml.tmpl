@@ -1,0 +1,20 @@
+# gqlgen configuration: `just graphql` (go generate ./api/graphql) regenerates
+# api/graphql/graph/generated.go from the *.graphqls files next to it.
+schema:
+  - api/graphql/graph/*.graphqls
+exec:
+  filename: api/graphql/graph/generated.go
+  package: graph
+model:
+  filename: api/graphql/graph/model/models_gen.go
+  package: model
+resolver:
+  layout: follow-schema
+  dir: api/graphql/graph
+  package: graph
+
+# Bind schema types to existing Go types by their JSON field names, e.g.
+#   models:
+#     Invoice:
+#       model: [[.Module]]/app/modules/billing.Invoice
+struct_tag: json

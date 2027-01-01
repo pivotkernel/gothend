@@ -1,0 +1,18 @@
+package ws
+
+import (
+	"[[.Framework]]/wsserver"
+	"[[.Module]]/api/ws/ping"
+	"go.uber.org/fx"
+	// #inject:moduleImport (do not remove this comment, it is used by the code generator)
+)
+
+// Module registers this service's WebSocket handlers. Add more with
+// `gothend add api <name> --transport ws`; inject *wsserver.Hub anywhere to
+// push events to connected clients.
+func Module() fx.Option {
+	return fx.Module("ws-api",
+		wsserver.ProvideHandler(ping.NewHandler),
+		// #inject:module (do not remove this comment, it is used by the code generator)
+	)
+}

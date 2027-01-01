@@ -1,0 +1,25 @@
+package ping
+
+import (
+	"context"
+
+	"[[.Framework]]/wsserver"
+)
+
+var _ wsserver.Handler = (*Handler)(nil)
+
+// Handler is a starter WebSocket handler:
+//
+//	→ {"id":"1","type":"ping"}
+//	← {"id":"1","type":"ping","data":{"message":"pong"}}
+type Handler struct{}
+
+func NewHandler() *Handler { return &Handler{} }
+
+func (h *Handler) Routes(r *wsserver.Routes) {
+	r.On("ping", wsserver.Handle(h.ping))
+}
+
+func (h *Handler) ping(ctx context.Context, c *wsserver.Conn, _ struct{}) (map[string]string, error) {
+	return map[string]string{"message": "pong"}, nil
+}

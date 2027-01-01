@@ -1,0 +1,86 @@
+# [[.Name]]
+
+A service built on [gothend]([[.FrameworkURL]]).
+
+```sh
+cp .env.example .env
+go mod tidy
+[[- if .GraphQL]]
+just graphql  # generate the GraphQL bindings (committed from then on)
+[[- end]]
+[[- if or .Postgres .Redis]]
+just up       # local infra
+[[- end]]
+just dev      # hot reload on :3000
+
+curl localhost:3000/api/v1/hello
+curl localhost:3000/api/admin/health/readyz
+[[- if .GraphQL]]
+curl localhost:3000/api/graphql -H 'Content-Type: application/json' -d '{"query":"{ hello(name: \"you\") }"}'
+[[- end]]
+```
+[[- if .WebSocket]]
+
+WebSocket clients connect to `ws://localhost:3000/api/ws` and exchange JSON:
+
+```
+→ {"id":"1","type":"ping"}
+← {"id":"1","type":"ping","data":{"message":"pong"}}
+```
+[[- end]]
+
+## Layout
+
+| Path | What lives there |
+|---|---|
+| `cmd/server/main.go` | Entry point — `gothend.New(cfg, api.Modules(cfg)...)` |
+| `api/api.go` | Composition: transports, stores, API surfaces |
+| `api/v1/` | REST handlers under `/api/v1` |
+[[- if .GRPC]]
+| `api/grpc/`, `proto/` | gRPC contracts and handlers |
+[[- end]]
+[[- if .GraphQL]]
+| `api/graphql/` | GraphQL schema, resolvers and generated bindings |
+[[- end]]
+[[- if .WebSocket]]
+| `api/ws/` | WebSocket message handlers |
+[[- end]]
+| `app/` | Transport-independent application code, shared by every API |
+
+## Scaffolding
+
+```sh
+gothend add module billing
+gothend add api invoices --transport http --module v1
+[[- if .GRPC]]
+gothend add api invoices --transport grpc
+[[- end]]
+[[- if .GraphQL]]
+gothend add api invoices --transport graphql
+[[- end]]
+[[- if .WebSocket]]
+gothend add api invoices --transport ws
+[[- end]]
+```
+
+## CI/CD
+
+`.github/workflows/ci.yml` tests every pull request, then builds the image and
+pushes it to `ghcr.io/<owner>/<repo>` on `main` and on `v*.*.*` tags.
+[[- if .Replace]]
+
+> **Before the first push:** `go.mod` replaces gothend with a local checkout,
+> which CI cannot see. Remove the `replace` line and run
+> `go get [[.Framework]]@latest`.
+[[- end]]
+
+## Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `APP_NAME` | `[[.Name]]` | Service name in logs |
+| `APP_PORT` | `3000` | HTTP port |
+[[- if .GRPC]]
+| `GRPC_PORT` | `50051` | gRPC port |
+[[- end]]
+| `API_ADMIN_ENABLE` | `true` | Mount `/api/admin` (health, pprof) |

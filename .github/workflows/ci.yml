@@ -1,0 +1,133 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Lets the release workflow run the exact same checks before publishing.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            examples/todo/go.sum
+
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::Run gofmt -w on:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go mod tidy
+        run: |
+          go mod tidy -diff
+          (cd examples/todo && go mod tidy -diff)
+
+      - name: go vet
+        run: |
+          go vet ./...
+          (cd examples/todo && go vet ./...)
+
+      - name: Generated GraphQL code is current
+        working-directory: examples/todo
+        run: |
+          go generate ./api/graphql
+          git diff --exit-code -- api/graphql || {
+            echo "::error::Run 'just graphql' in examples/todo and commit the result."
+            exit 1
+          }
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: gothend
+          POSTGRES_PASSWORD: gothend
+          POSTGRES_DB: gothend
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U gothend"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      POSTGRESQL_DB_HOST: localhost
+      POSTGRESQL_DB_PORT: "5432"
+      POSTGRESQL_DB_USER: gothend
+      POSTGRESQL_DB_PASSWORD: gothend
+      POSTGRESQL_DB_NAME: gothend
+      REDIS_PORT: "6379"
+      # Tests that need Postgres, Redis or a warm module cache fail instead of
+      # skipping, so a broken service container cannot pass silently.
+      GOTHEND_REQUIRE_INFRA: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            examples/todo/go.sum
+
+      # The CLI test generates a service and builds it offline (GOPROXY=off),
+      # so everything a generated service needs — including the gqlgen tool the
+      # example pins — must already be in the module cache.
+      - name: Download modules
+        run: |
+          go mod download
+          (cd examples/todo && go mod download)
+
+      - name: Framework and CLI
+        run: go test -race -count=1 -coverprofile=coverage.out ./...
+
+      - name: Example service
+        working-directory: examples/todo
+        run: go test -race -count=1 ./...
+
+      - name: Coverage summary
+        run: go tool cover -func=coverage.out | tail -1 >> "$GITHUB_STEP_SUMMARY"
+
+  docker:
+    name: Example image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Builds from the repository root: the example compiles against the
+      # framework next to it. Build-only — the example is not deployed.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: examples/todo/build/Dockerfile
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

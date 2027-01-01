@@ -1,0 +1,11 @@
+root = "."
+tmp_dir = "tmp"
+
+[build]
+cmd = "go build -o ./tmp/server ./cmd/server"
+entrypoint = ["./tmp/server"]
+include_ext = ["go", "toml", "proto", "graphqls"]
+exclude_dir = ["build", "tmp", "coverage"]
+include_file = ["go.mod", "go.sum"]
+delay = 1000
+stop_on_error = true

@@ -1,9 +1,27 @@
 # gothend
 
-A Go backend template for HTTP, gRPC, and GraphQL services — Echo v5 routing, Uber fx wiring, Zap
-logging, PostgreSQL + Redis, and a JSON envelope with typed error codes.
+A Go framework for building microservices that speak HTTP, gRPC, GraphQL and
+WebSocket through **one request pipeline** — Echo v5, Uber fx, Zap, PostgreSQL (pgx +
+GORM) and Redis, with a JSON envelope and typed error codes.
 
-Clone it, run `just new`, and you have a running service.
+Each service is its own Go module that imports gothend and lists only the
+pieces it needs. Fixes to the framework reach every service with `go get -u`
+instead of being copied between forks.
+
+```go
+func main() {
+    cfg := config.New()
+    gothend.New(cfg,
+        gothend.HTTP(),
+        gothend.Admin(),                            // /livez, /readyz, pprof
+        gothend.If(cfg.GRPC.Enable, gothend.GRPC()),
+        gothend.WebSocket(),                        // JSON messages at /api/ws
+        gothend.Postgres(),                         // omit → no DB needed to boot
+
+        billing.Module(),                           // the service's own code
+    ).Run()
+}
+```
 
 |                      |                                             |
 | -------------------- | ------------------------------------------- |
@@ -11,77 +29,201 @@ Clone it, run `just new`, and you have a running service.
 | HTTP framework       | [Echo v5](https://github.com/labstack/echo) |
 | Dependency injection | [Uber fx](https://github.com/uber-go/fx)    |
 | Structured logging   | [Uber Zap](https://github.com/uber-go/zap)  |
-| Storage              | PostgreSQL (pgx + GORM) · Redis             |
+| Storage              | PostgreSQL (pgx + GORM) · Redis — opt-in    |
 
 ---
 
 ## Start a new service
 
 ```sh
-git clone https://github.com/pivotkernel/gothend.git billing-svc
-cd billing-svc
-rm -rf .git && git init
+go install github.com/pivotkernel/gothend/cmd/gothend@latest
 
-just new github.com/acme/billing-svc billing
-```
-
-`just new <module-path> [service-name]` rewrites the module path and every
-import, then retargets the service name across config defaults, the container
-image, and local infra. The service name defaults to the last path segment, so
-pass it explicitly when you want something shorter than the repo name.
-
-Then:
-
-```sh
-just up      # postgres + redis
+gothend new billing --module github.com/acme/billing --grpc --postgres
+cd billing
+cp .env.example .env
+go mod tidy
+just up      # postgres, because --postgres was chosen
 just dev     # hot reload on :3000
 ```
 
 ```sh
-curl localhost:3000/api/admin/health
-curl localhost:3000/api/v1/examples
+curl localhost:3000/api/v1/hello
+curl localhost:3000/api/admin/health/livez    # liveness: the process answers
+curl localhost:3000/api/admin/health/readyz   # readiness: every chosen store answers
 ```
 
-Every replacement is anchored to a known key rather than done by blind
-find-and-replace, so `just new` stays safe to re-run if you rename again.
+`gothend new` renders only what you asked for:
+
+| Flag | Adds |
+| --- | --- |
+| `--grpc` | the gRPC server and an `api/grpc` module |
+| `--graphql` | `gqlgen.yml`, a schema with a working `hello` query, and `just graphql` — run it once after `go mod tidy` to generate the bindings |
+| `--websocket` | the WebSocket endpoint and an `api/ws` module with a `ping` handler |
+| `--postgres` / `--redis` | the store, its `.env.example` block and a `docker-compose.yml` |
+
+Without a store flag the service boots with no infrastructure at all.
+
+Until gothend is published, build against a local checkout:
+
+```sh
+# from this repository
+just new ../billing github.com/acme/billing --grpc
+# or: gothend new ../billing --module github.com/acme/billing --replace .
+```
+
+`--replace` writes a `replace` directive into the service's `go.mod`, relative
+to the service when the two share a parent directory.
+
+### What a generated service looks like
+
+```
+billing/
+├── cmd/server/main.go        gothend.New(cfg, api.Modules(cfg)...).Run()
+├── api/
+│   ├── api.go                composition: transports, stores, API surfaces
+│   ├── v1/module.go          router.APIModule("v1", "/v1", ...)  → /api/v1
+│   ├── v1/hello/handler.go   starter endpoint
+│   ├── grpc/module.go        (--grpc) grpcserver.ProvideHandler registrations
+│   ├── graphql/              (--graphql) schema, resolvers, generated bindings
+│   └── ws/module.go          (--websocket) wsserver.ProvideHandler registrations
+├── app/module.go             transport-independent application modules
+├── build/Dockerfile          static binary on alpine, non-root
+├── docker-compose.yml        (store flags) local infra
+├── .env.example  .air.toml  Justfile  README.md
+```
+
+`examples/todo` is a fully worked service in the same shape: one in-memory
+Todo application served over REST, gRPC, GraphQL and WebSocket at once — a
+todo created on any of them is pushed live to subscribed sockets. It is a separate
+Go module that consumes this framework exactly as a generated service would.
 
 ---
 
-## Requirements
+## Building blocks
 
-- Go 1.27+ — `GOTOOLCHAIN=auto` (the default) fetches it automatically if your
-  local toolchain is older; nothing to install by hand
-- [just](https://github.com/casey/just) — task runner
-- Docker — local PostgreSQL and Redis
-- [air](https://github.com/air-verse/air) — hot reload, via `just install`
+Everything is opt-in except the core, which every service gets.
 
-## Commands
+| Option | Provides | Requires |
+| --- | --- | --- |
+| _(core)_ | config, logger, the shared policy chain, the storage manager | — |
+| `gothend.HTTP()` | Echo server on `APP_HOST:APP_PORT` with the edge stack (security headers, CORS, gzip, timeout, rate limit, body limit) | — |
+| `gothend.Admin()` | `/health/livez`, `/health/readyz`, pprof (opt-in) under `API_BASE_PATH + API_ADMIN_BASE_PATH` | HTTP |
+| `gothend.GRPC()` | gRPC server on `GRPC_HOST:GRPC_PORT`, standard health service, optional reflection | — |
+| `gothend.GraphQL()` | mounts the service's `graphql.ExecutableSchema` at `API_BASE_PATH/graphql` | HTTP |
+| `gothend.WebSocket()` | JSON message routing at `API_BASE_PATH + WS_PATH`, a `*wsserver.Hub` for rooms and broadcast | HTTP |
+| `wsserver.RedisBroker()` | carries WebSocket broadcasts across replicas over Redis pub/sub | WebSocket, Redis |
+| `gothend.Postgres()` | `*postgres.PostgreSQL`, connected at start, included in readiness | — |
+| `gothend.Redis()` | `*redis.Redis`, connected at start, included in readiness | — |
+| `gothend.Policy(ctor)` | a request policy that runs behind every transport | — |
+| `gothend.If(cond, ...)` | includes options only when `cond` is true | — |
+
+Stores connect before any transport accepts traffic and close only after
+transports drain. A store whose required variables are missing fails the
+service at boot with the variable names — credentials have no code defaults.
+
+### Packages
+
+| Package | What it is |
+| --- | --- |
+| `gothend` | `New`, `Core` and the options above |
+| `config` | framework configuration from env; `GetEnv*` helpers for service config |
+| `appctx` · `apperror` · `policy` | the transport-neutral pipeline: request context, error classification, policies |
+| `httpserver` · `…/router` · `…/request` · `…/response` · `…/echomw` · `…/admin` | HTTP transport, route declaration, parsing/validation, JSON envelope |
+| `grpcserver` · `…/grpcmw` | gRPC transport and its pipeline adapter |
+| `graphqlserver` · `…/gqlmw` | GraphQL mounting and its pipeline adapter |
+| `wsserver` | WebSocket transport: message routing, per-message pipeline, hub, brokers |
+| `storage` · `…/postgres` · `…/redis` | store lifecycle manager and the opt-in stores |
+| `repository` | generic GORM repository `IBaseRepository[T]` |
+| `logger` · `pkg/…` | zap setup, datetime injection, GORM query helpers |
+| `cmd/gothend` | the CLI |
+
+---
+
+## The CLI
 
 ```sh
-just              # list every recipe
-just new <mod>    # stamp out a new service from this template
-just install      # install air
-just up / down    # start / stop postgres + redis
-just reset        # stop and delete infra volumes
-just run          # run once
-just dev          # run with hot reload
-just build        # binary → ./build/app
-just test         # go test ./...
-just coverage     # coverage report in the browser
-just lint / fmt   # go vet / go fmt
-just tidy         # go mod tidy
-just graphql      # regenerate gqlgen bindings
+gothend new <dir> --module <path> [--name n] [--grpc] [--graphql] [--websocket] [--postgres] [--redis] [--replace <gothend>]
+gothend add module billing                              # app/modules/billing, wired into app/module.go
+gothend add api invoices --transport http --module v1   # api/v1/invoices, wired into api/v1/module.go
+gothend add api invoices --transport grpc               # proto/invoices/v1/invoices.proto
+gothend add api invoices --transport graphql            # schema extension for gqlgen
+gothend add api invoices --transport ws                 # api/ws/invoices, wired into api/ws/module.go
+gothend rename github.com/acme/ledger ledger            # re-point module path and service name
+gothend completion zsh
 ```
 
-Container image builds live in the `Makefile` (`make build`, `make push`),
-driven by the CI variables in `include.mk`.
+Every modifying command previews with `--dry-run`, validates the whole change
+before writing anything, never overwrites an existing file, and refuses to
+follow symlinks. `add` and `rename` take `--dir` to target a project from
+elsewhere.
+
+Registration uses explicit `// #inject:moduleImport` markers in import blocks
+and `// #inject:module` markers in Fx option lists. Keep each on its own line;
+missing or duplicate markers are rejected before anything is written.
+Templates live in `internal/scaffold/templates` (`templates/new` for
+`gothend new`, with `[[ ]]` delimiters); reinstall the CLI after editing them.
+
+---
+
+## Working on gothend
+
+```sh
+just              # list recipes
+just test         # framework + CLI + examples/todo
+just lint         # go vet on both modules
+just up / down    # postgres + redis for the repository integration tests
+just example      # run examples/todo with hot reload
+just install-cli  # put gothend on PATH
+```
+
+`just ci` runs exactly what GitHub Actions runs, locally.
+
+`just test` includes a test that generates a service with `gothend new`,
+resolves it against this checkout from the module cache, scaffolds into it and
+builds it — so a framework change that breaks generated services fails here.
+The PostgreSQL repository tests skip unless `just up` is running.
+
+### CI and releases
+
+| Workflow | When | What |
+| --- | --- | --- |
+| `.github/workflows/ci.yml` | every PR and push to `main` | gofmt · `go mod tidy -diff` · vet · generated GraphQL drift · `go test -race` on both modules against Postgres and Redis service containers · example image build |
+| `.github/workflows/release.yml` | pushing a `v*.*.*` tag | runs CI, builds `gothend` for linux/darwin (amd64, arm64) and windows/amd64, publishes a GitHub Release with checksums, warms proxy.golang.org |
+| `.github/dependabot.yml` | weekly | Go modules (both) and the actions themselves |
+
+CI sets `GOTHEND_REQUIRE_INFRA=1`: tests that need Postgres, Redis or a warm
+module cache, which skip on a laptop, **fail** in CI instead — a broken
+service container cannot pass silently.
+
+Releasing the framework is tagging it; Go modules are served from the
+repository:
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+Actions are pinned to major versions and kept current by Dependabot. For
+stricter supply-chain control, pin them to commit SHAs.
+
+### CI/CD for generated services
+
+`gothend new` also writes `.github/workflows/ci.yml` and `.github/dependabot.yml`
+into the service. Its pipeline tests every PR (with Postgres/Redis service
+containers when the service uses them), checks gofmt, tidy, vet and — with
+`--graphql` — generated-code drift, then builds the image, pushing it to
+`ghcr.io/<owner>/<repo>` on `main` (tag `main`, `sha-…`) and on version tags
+(`1.2.3`, `1.2`). It fails fast with a clear message while `go.mod` still
+`replace`s gothend with a local path: depend on a released version first.
+A generated starter test (`api/api_test.go`) builds the whole dependency graph,
+so wiring mistakes fail in CI rather than at deploy time.
 
 ---
 
 ## Environment variables
 
-Copy `.env.example` to `.env` and edit. `.env` is gitignored; `.env.example` is
-the committed contract. `APP_ENV=x` additionally loads `.env.x` if present.
+`config.New()` loads `.env`, then `.env.<APP_ENV>` if present, into the process
+environment. Services read their own settings with `config.GetEnv`,
+`GetEnvAsInt` and `GetEnvAsBool` after that.
 
 ### App
 
@@ -90,18 +232,33 @@ the committed contract. `APP_ENV=x` additionally loads `.env.x` if present.
 | `APP_ENV`  | `development` | `development` · `testing` · `master` · `production` |
 | `APP_HOST` | `localhost`   | HTTP bind host                                      |
 | `APP_PORT` | `3000`        | HTTP bind port                                      |
-| `APP_NAME` | `gothend`     | Service name — set by `just new`                    |
+| `APP_NAME` | `service`     | Service name in logs and health output              |
 
-### API
+### HTTP / admin
 
 | Variable                 | Default  | Description                                                     |
 | ------------------------ | -------- | --------------------------------------------------------------- |
-| `API_BASE_PATH`          | `/api`   | Global URL prefix                                               |
-| `API_ADMIN_ENABLE`       | `true`   | Mount the admin module                                          |
-| `API_ADMIN_BASE_PATH`    | `/admin` | Admin prefix (relative to `/api`)                               |
-| `API_V1_ENABLE`          | `true`   | Mount the v1 module                                             |
-| `API_V1_BASE_PATH`       | `/v1`    | v1 prefix (relative to `/api`)                                  |
+| `API_BASE_PATH`          | `/api`   | Prefix for every API module, admin and GraphQL                  |
+| `API_ADMIN_ENABLE`       | `true`   | Read by services to gate `gothend.Admin()`                      |
+| `API_ADMIN_BASE_PATH`    | `/admin` | Admin prefix (relative to `API_BASE_PATH`)                      |
 | `API_ADMIN_PPROF_ENABLE` | `false`  | Mount pprof under the admin prefix and label request goroutines |
+
+### gRPC / GraphQL / WebSocket
+
+| Variable                    | Default     | Description                                          |
+| --------------------------- | ----------- | ---------------------------------------------------- |
+| `GRPC_ENABLE`               | `false`     | Read by services to gate `gothend.GRPC()`            |
+| `GRPC_HOST` / `GRPC_PORT`   | `localhost` / `50051` | gRPC bind address                          |
+| `GRPC_REFLECTION_ENABLE`    | `false`     | Register the reflection service                      |
+| `GRAPHQL_ENABLE`            | `false`     | Read by services to gate `gothend.GraphQL()`         |
+| `GRAPHQL_PLAYGROUND_ENABLE` | `false`     | Serve the playground and allow introspection         |
+| `WS_ENABLE`                 | `false`     | Read by services to gate `gothend.WebSocket()`       |
+| `WS_PATH`                   | `/ws`       | WebSocket endpoint, relative to `API_BASE_PATH`      |
+| `WS_ALLOWED_ORIGINS`        | _(empty)_   | Comma-separated browser origins; empty = same-origin only |
+
+The `*_ENABLE` flags do nothing by themselves: including an option is what
+enables it. They exist so a service can make a transport configurable with
+`gothend.If(cfg.GRPC.Enable, ...)`.
 
 ### Logger
 
@@ -111,21 +268,21 @@ the committed contract. `APP_ENV=x` additionally loads `.env.x` if present.
 | `LOGGER_PRETTIER`    | `true`                | Pretty-print logs outside production         |
 | `LOGGER_TIME_FORMAT` | `2006-01-02 15:04:05` | Timestamp format                             |
 
-### PostgreSQL / Redis
+### PostgreSQL / Redis — only read when the store is included
 
-| Variable                 | Default     | Description                         |
-| ------------------------ | ----------- | ----------------------------------- |
-| `POSTGRESQL_DB_HOST`     | `localhost` | Host                                |
-| `POSTGRESQL_DB_PORT`     | `55432`     | Port — matches `docker-compose.yml` |
-| `POSTGRESQL_DB_NAME`     | `gothend`   | Database                            |
-| `POSTGRESQL_DB_USER`     | `gothend`   | User                                |
-| `POSTGRESQL_DB_PASSWORD` | `gothend`   | Password                            |
-| `POSTGRESQL_DB_SSL_MODE` | `disable`   | SSL mode                            |
-| `REDIS_HOST`             | `localhost` | Host                                |
-| `REDIS_PORT`             | `56379`     | Port — matches `docker-compose.yml` |
+| Variable                 | Default     | Description                |
+| ------------------------ | ----------- | -------------------------- |
+| `POSTGRESQL_DB_HOST`     | `localhost` | Host — **required**        |
+| `POSTGRESQL_DB_PORT`     | `5432`      | Port                       |
+| `POSTGRESQL_DB_NAME`     | _(none)_    | Database — **required**    |
+| `POSTGRESQL_DB_USER`     | _(none)_    | User — **required**        |
+| `POSTGRESQL_DB_PASSWORD` | _(none)_    | Password                   |
+| `POSTGRESQL_DB_SSL_MODE` | `disable`   | SSL mode                   |
+| `REDIS_HOST`             | `localhost` | Host — **required**        |
+| `REDIS_PORT`             | `6379`      | Port                       |
 
-Compose binds both high on purpose, so the template does not collide with other
-projects already using 5432/6379.
+This repository's `docker-compose.yml` binds Postgres on 55432 and Redis on
+56379 so it does not collide with other projects.
 
 ### Alerting
 
@@ -136,63 +293,10 @@ projects already using 5432/6379.
 
 ---
 
-## Project layout
-
-```
-.
-├── cmd/api/main.go                   # binary entry point — calls api.Run()
-│
-├── api/                              # feature modules
-│   ├── main.go                       # Run() — loads config, mounts enabled modules
-│   ├── admin/                        # admin module  →  /api/admin/…
-│   │   ├── module.go                 # fx.Module("admin-module")
-│   │   ├── router.go                 # mounts Registrars onto /api/admin
-│   │   ├── health/handler.go         # GET /api/admin/health — DB-aware probe
-│   │   └── debug/handler.go          # pprof + goroutineleak (opt-in)
-│   └── v1/                           # v1 module  →  /api/v1/…
-│       ├── module.go                 # fx.Module("v1-module") — providers live here
-│       ├── router.go                 # mounts Registrars onto /api/v1
-│       └── example/                  # reference resource — copy this
-│           ├── handler.go            # Handler — implements router.AppHandler
-│           ├── model.go              # DTOs + validate tags
-│           └── repository.go         # Repository port + in-memory adapter
-│
-├── app/                              # application core
-│   ├── app.go                        # app.New() — assembles the fx container
-│   ├── module.go                     # shared providers (policy chain, services)
-│   ├── context/request.go            # RequestContext · RequestInfo — transport-free
-│   ├── errors/                       # sentinel errors · Error type · Resolve
-│   ├── middleware/                   # shared request pipeline (see "Middleware")
-│   │   ├── policy.go                 # Policy · Chain — context-only, no transport
-│   │   ├── datetime.go               # DatetimePolicy — runs on all transports
-│   │   ├── echomw/                   # Echo adapter + HTTP-only edge stack
-│   │   ├── grpcmw/                   # gRPC interceptors + code mapping
-│   │   └── gqlmw/                    # gqlgen extension + error presenter
-│   ├── repository/                   # BaseRepository[T] — typed GORM repository
-│   └── router/                       # Handler · Route builder · Reflect · fx tags
-│
-├── internal/                         # infrastructure and configuration
-│   ├── config/                       # Config struct + env loading
-│   ├── logger/                       # zap setup · Mattermost core
-│   ├── request/                      # body/query/param parsing + validation
-│   ├── response/                     # JSON envelope + error normalisation
-│   └── server/                       # fx modules · Echo instance · lifecycle
-│
-├── platform/                         # external system adapters
-│   ├── database/                     # Database interface · PostgreSQL · Redis
-│   └── manager/                      # DBManager — registry + lifecycle
-│
-├── pkg/datetime/                     # time injection into context
-│
-├── build/                            # Dockerfile · entrypoint · secret scripts
-└── scripts/new.sh                    # the `just new` implementation
-```
-
----
-
 ## Adding a resource
 
-Copy `api/v1/example/` and change three things.
+Scaffold it with `gothend add api invoices --transport http --module v1`, or
+write it by hand — see `examples/todo/api/v1/example/` for a complete one.
 
 **1. Declare the handler.** Any exported method taking no arguments and
 returning `*router.Route` is auto-discovered — there is no route table to
@@ -231,30 +335,31 @@ func (h *Handler) Get() *router.Route {
 > inside it are per-request state. Never hoist them onto the struct — that would
 > share them across concurrent requests.
 
-**2. Register it** in `api/v1/module.go`:
+**2. Register it** in the API module:
 
 ```go
-var Module = fx.Module("v1-module",
-    fx.Provide(fx.Annotate(invoice.NewGormRepository, fx.As(new(invoice.Repository)))),
-    router.ProvideV1Handler(invoice.NewHandler),
-    ...
-)
+func Module() fx.Option {
+    return router.APIModule("v1", "/v1",
+        fx.Provide(repository.NewPostgres[Invoice]),
+        router.ProvideFor("v1", invoice.NewHandler),
+    )
+}
 ```
 
 **3. Nothing else.** `Reflect()` finds the routes at startup.
 
 ---
 
-## What this template uses from Go 1.27
+## What gothend uses from Go 1.27
 
-### Typed repositories — `app/repository`
+### Typed repositories — `repository`
 
 `BaseRepository[T]` implements `IBaseRepository[T]`, with one Fx provider per
 entity. The database handle is resolved at query time so constructors can safely
 run before storage connects:
 
 ```go
-fx.Provide(app.NewRepository[Order])
+fx.Provide(repository.NewPostgres[Order])   // requires gothend.Postgres()
 
 func NewOrderService(orders repository.IBaseRepository[Order]) *OrderService
 ```
@@ -268,24 +373,24 @@ created, err := orders.Create(ctx, &Order{})
 ```
 
 Use `WithTx(tx)` to bind a repository to a transaction, or
-`UseTxIfExist(ctx)` to use the transaction stored by `app/repository/dbtx`.
+`UseTxIfExist(ctx)` to use the transaction stored by `repository/dbtx`.
 `NewBaseRepository(db)` remains available for direct handle injection in tests.
 
 ### `uuid` — now standard library
 
-Replaced a hand-rolled v4 generator in `app/context/request.go` and the ad-hoc
+Replaced a hand-rolled v4 generator in `appctx/request.go` and the ad-hoc
 hex IDs in the example repository. Both use `uuid.NewV7()`: the leading 48 bits
 are a timestamp, so IDs sort chronologically and inserts land at the right edge
 of a B-tree index instead of scattering across it.
 
 ### `encoding/json/v2` — stricter request decoding
 
-`internal/server/http/echo/json.go` implements Echo's `JSONSerializer` on top of
+`httpserver/json.go` implements Echo's `JSONSerializer` on top of
 v2. Go 1.27 already reimplements v1 on top of v2, so the speedup comes for free;
 the reason to opt in explicitly is the stricter defaults. v1 silently accepts
 two things an API should not:
 
-| Body                      | `encoding/json`      | this template     |
+| Body                      | `encoding/json`      | gothend     |
 | ------------------------- | -------------------- | ----------------- |
 | `{"name":"a","name":"b"}` | accepts, keeps `"b"` | `400 bad_request` |
 | invalid UTF-8 in a string | replaces with U+FFFD | `400 bad_request` |
@@ -313,7 +418,7 @@ API_ADMIN_PPROF_ENABLE=true just dev
 go tool pprof http://localhost:3000/api/admin/debug/pprof/goroutineleak
 ```
 
-The same flag turns on `middleware.UseProfilerLabels`, which tags each request
+The same flag turns on `echomw.UseProfilerLabels`, which tags each request
 goroutine with its route template, method, and request ID. Go 1.27 carries pprof
 labels into traceback headers for modules declaring `go 1.27+`, so a leaked
 goroutine names the route that spawned it. Labels use the route template
@@ -324,7 +429,7 @@ contents. Authenticate the admin group before enabling it anywhere reachable.
 
 ### `net/http.Server.MaxHeaderValueCount`
 
-Set on the `net/http.Server` in `internal/server/http/server.go`, alongside
+Set on the `net/http.Server` in `httpserver/server.go`, alongside
 read/write/idle timeouts. Before 1.27 only total header _size_ was
 bounded, so a request could carry tens of thousands of tiny headers and burn CPU
 in the parser.
@@ -378,7 +483,7 @@ the plumbing.
 | Tier                   | Shared?                | What lives there                                                                       | Package                                  |
 | ---------------------- | ---------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------- |
 | **1. Transport edge**  | No, and shouldn't be   | CORS, gzip, security headers, `BodyLimit`; `MaxRecvMsgSize`, keepalive, TLS creds       | `echomw`, `grpcmw`                       |
-| **2. Policy core**     | Yes — one implementation | request identity, auth, tenancy, clock, deadline budget, log fields, error classification | `app/context`, `app/middleware`          |
+| **2. Policy core**     | Yes — one implementation | request identity, auth, tenancy, clock, deadline budget, log fields, error classification | `appctx`, `policy`          |
 | **3. Adapters**        | Thin, per transport    | `echo.MiddlewareFunc`, `grpc.UnaryServerInterceptor`, `graphql.HandlerExtension`         | `echomw`, `grpcmw`, `gqlmw`              |
 
 Tier 1 cannot be shared because the concepts do not exist across transports —
@@ -387,9 +492,9 @@ Echo. Unifying them yields an abstraction with `if transport == "http"` inside,
 which is worse than two files.
 
 Tier 2 must be shared, because that is where correctness and observability
-live. It is enforced, not just documented: `app/context`, `app/errors` and
-`app/middleware` import no transport package, and
-`app/middleware/boundary_test.go` fails the build if that ever changes.
+live. It is enforced, not just documented: `appctx`, `apperror` and
+`policy` import no transport package, and
+`policy/boundary_test.go` fails the build if that ever changes.
 
 **Where does a new concern go?** If it reads or writes only `context.Context`,
 it is a `Policy` (tier 2). If it touches headers, status codes, or wire framing,
@@ -417,25 +522,23 @@ request; each adapter renders it in its own format, so a policy returning
 Register it once and all three transports pick it up:
 
 ```go
-// app/module.go
-middleware.ProvidePolicy(middleware.NewAuthPolicy)
+// in the service's api.Modules, or any Fx module
+gothend.Policy(auth.NewPolicy)
 ```
 
-`middleware.NewDatetimePolicy` is the worked example. Authentication is the
+`policy.NewDatetimePolicy` is the worked example. Authentication is the
 next concern that belongs here — writing it as HTTP middleware is what makes
 gRPC quietly unauthenticated.
 
 #### What each adapter owns
 
 ```
-app/middleware/
-├── policy.go     Policy · Chain · DefaultRequestTimeout   ← tier 2, no transport imports
-├── datetime.go   DatetimePolicy                            ← tier 2
-├── echomw/       RequestContext · ErrorHandler              ← tier 3
-│                 Secure · CORS · Gzip · RateLimiter · BodyLimit · UseProfilerLabels
-├── grpcmw/       Unary · Stream · ServerOptions             ← tier 3
-│                 Resolve · Code · HTTPCode (apperror ↔ gRPC codes)
-└── gqlmw/        Extension · ErrorPresenter · Recover       ← tier 3
+policy/                   Policy · Chain · DefaultRequestTimeout · DatetimePolicy  ← tier 2, no transport imports
+httpserver/echomw/        RequestContext · ErrorHandler                            ← tier 3
+                          Secure · CORS · Gzip · RateLimiter · BodyLimit · UseProfilerLabels
+grpcserver/grpcmw/        Unary · Stream · ServerOptions                           ← tier 3
+                          Resolve · Code · HTTPCode (apperror ↔ gRPC codes)
+graphqlserver/gqlmw/      Extension · ErrorPresenter · Recover                     ← tier 3
 ```
 
 Every adapter runs the same six steps — `appctx.Start`, policy chain, recover,
@@ -444,68 +547,53 @@ vocabulary span all three. `recover()` stays in each adapter because Go only
 reports a panic to a function that was itself deferred; `RequestContext.Panic`
 takes the recovered value instead.
 
-The shared request budget is `middleware.DefaultRequestTimeout`. The *value* is
+The shared request budget is `policy.DefaultRequestTimeout`. The *value* is
 shared; enforcement cannot be — Echo installs middleware that can also write a
 timeout response, `grpcmw` applies a context deadline. Keeping the number in one
 place is what stops the two from drifting.
 
 ### Dependency injection
 
-The container is assembled in `app.New()`:
+`gothend.New(cfg, opts...)` is `fx.New(gothend.Core(cfg), opts...)`:
 
 ```
-fx.Supply(cfg)
-fx.Module("api", …modules…)
-  ├─ admin.Module                    HTTP admin handlers
-  ├─ v1.Module()                     HTTP example handlers
-  └─ grpcapi.Module                  gRPC Greeter (when enabled)
-server.Module
-  ├─ NewLogger                       stdout + optional MattermostCore
-  ├─ manager.Module                  connects storage, checks readiness
-  ├─ http.Module                     Echo, router, HTTP lifecycle
-  └─ grpc.Module                     gRPC lifecycle, health, reflection
-app.NewModule()
-  ├─ middleware.NewChain             shared request pipeline
-  ├─ middleware.NewDatetimePolicy    one Policy, all transports
-  └─ service.Module()                shared application services
+gothend.Core(cfg)
+  ├─ fx.Supply(cfg)
+  ├─ logger.New                      stdout + optional MattermostCore
+  ├─ policy.NewChain                 shared request pipeline
+  ├─ policy.NewDatetimePolicy        one Policy, all transports
+  └─ storage.Module                  connects registered stores, readiness
+service options, e.g.
+  ├─ gothend.HTTP()                  Echo, router, echomw, HTTP lifecycle
+  ├─ gothend.GRPC()                  grpcmw, gRPC lifecycle, health, reflection
+  ├─ gothend.Postgres()              registers a storage.Connection
+  └─ api.Surfaces(cfg)               the service's own modules
 ```
 
-The transport adapters are provided by their own server modules —
-`echomw.NewMiddleware` in `http.Module`, `grpcmw.NewInterceptor` in
-`grpc.Module` — and both take the same `*middleware.Chain`.
+The transport adapters — `echomw.NewMiddleware` in `httpserver.Module`,
+`grpcmw.NewInterceptor` in `grpcserver.Module` — take the same
+`*policy.Chain`.
 
-Storage starts before transports. Both listeners bind synchronously, so occupied
-ports fail startup. On shutdown, Fx drains gRPC and HTTP before closing storage;
-expired stop deadlines force remaining connections closed. Partial storage
-startup is rolled back, and cleanup attempts every connection even if one fails.
+Stores register themselves into the `storage-connections` Fx group; the
+manager connects them in name order at start (rolling back on failure) and
+closes them in reverse at stop, attempting every one. Because `storage.Module`
+is part of the core, its start hook runs before any transport's. Both
+listeners bind synchronously, so an occupied port fails startup; on shutdown Fx
+drains gRPC and HTTP before closing stores.
 
 ### API versioning
 
-Each version is an independent fx module with its own handler tag, so v1 and v2
-registrars can never mix.
-
-| Constant          | Value                   | Used by                              |
-| ----------------- | ----------------------- | ------------------------------------ |
-| `TagAdminHandler` | `group:"admin-handler"` | admin module                         |
-| `TagV1Handler`    | `group:"v1-handler"`    | v1 module                            |
-| `TagModule`       | `group:"modules"`       | all routers → `Router.Register(ctx)` |
-
-**Adding v2** — three steps:
+An API surface is `router.APIModule(name, basePath, opts...)`. Each gets its
+own handler group (`router.HandlerTag(name)` → `group:"<name>-handler"`), so
+versions never mix. Adding v2 is a second module:
 
 ```go
-// 1. app/router/tags.go
-TagV2Handler = `group:"v2-handler"`
-
-// 2. app/router/handler.go
-func ProvideV2Handler(constructor any) fx.Option {
-    return ProvideHandler(constructor, TagV2Handler)
+func Module() fx.Option {
+    return router.APIModule("v2", "/v2",
+        router.ProvideFor("v2", invoices.NewHandler),
+    )
 }
-
-// 3. api/v2/module.go — copy the v1 shape, mount at cfg.API.V2.BasePath
 ```
-
-Then add `V2` to `APIConfig` in `internal/config/env.go` and append it in
-`api/main.go` behind `cfg.API.V2.Enable`.
 
 ---
 
@@ -552,7 +640,7 @@ return apperror.NewError(apperror.ErrNotFound,
 
 That fifth row covers Echo's own errors — an unmatched route, a 413 from
 `BodyLimit`, a 429 from `RateLimiter`. They are an unexported type, so they are
-resolved structurally via `errors.As` rather than a type switch. `app/errors`
+resolved structurally via `errors.As` rather than a type switch. `apperror`
 imports no transport package, which is what lets gRPC and GraphQL reach the same
 verdict without going through an HTTP-shaped code path.
 
@@ -575,7 +663,7 @@ var ErrInvalidTodoText = apperror.NewError(
 )
 ```
 
-Sentinels are defined in `app/errors/errors.go`:
+Sentinels are defined in `apperror/errors.go`:
 
 | Sentinel              | Code | HTTP |
 | --------------------- | ---- | ---- |
@@ -601,7 +689,7 @@ block holds the user-domain examples; delete them if your service has no users.
 
 ## Datetime mock (development only)
 
-`middleware.DatetimePolicy` seeds every request's clock. It is a shared Policy,
+`policy.DatetimePolicy` seeds every request's clock. It is a shared Policy,
 so the override works on every transport: `?mock_date=` over HTTP, a `mock_date`
 metadata entry over gRPC.
 
@@ -618,28 +706,23 @@ grpcurl -plaintext -H 'mock_date: 2024-01-15T09:00:00+07:00' \
 t := datetime.FromContext(ctx)
 ```
 
-Ignored outside `APP_ENVIRONMENT=development`. An unparseable value is a
+Ignored outside `APP_ENV=development`. An unparseable value is a
 validation error, rendered by whichever transport received it.
 
 ---
 
 ## Deployment
 
-`build/Dockerfile` is a two-stage build: `golang:1.27-alpine` compiles a static,
-stripped binary, and the runtime stage is `alpine` with a non-root `app` user.
+`gothend new` writes `build/Dockerfile`: a two-stage build that compiles a
+static, stripped binary on `golang:1.27-alpine` and runs it on `alpine` as a
+non-root user, with `APP_HOST=0.0.0.0` (and `GRPC_HOST=0.0.0.0` with gRPC) so
+it listens inside the container. Point Kubernetes `livenessProbe` at
+`/api/admin/health/livez` and `readinessProbe` at `/api/admin/health/readyz`.
 
-The entrypoint hydrates environment from Docker/Swarm secrets mounted at
-`/run/secrets` before starting the binary, and refuses to start if `APP_ENV` or
-`APP_PORT` is unset.
-
-```sh
-make build            # docker build → $IMG/app:$TAG
-make push             # push $TAG (+ :testing for non-main branches)
-make tag-prod         # retag $TAG as :production and push
-```
-
-`IMG` and `TAG` come from `include.mk`, which reads GitLab CI variables when
-they are present and falls back to local defaults otherwise.
+`examples/todo` keeps the fuller GitLab-oriented setup — entrypoint with
+Docker/Swarm secret hydration, `make build` / `push` / `tag-prod` driven by
+`include.mk`. Its image builds from the repository root because it compiles
+against the framework next to it.
 
 ---
 
@@ -657,257 +740,114 @@ they are present and falls back to local defaults otherwise.
 | `github.com/go-playground/validator/v10`   | v10.30.2     | Struct validation                |
 | `github.com/joho/godotenv`                 | v1.5.1       | `.env` loading                   |
 
-## gRPC server
+## gRPC
 
-The optional gRPC transport runs alongside HTTP in the same Fx application.
-Enable it with `GRPC_ENABLE=true`; `GRPC_HOST` defaults to `localhost` and
-`GRPC_PORT` to `50051`. Set `GRPC_HOST=0.0.0.0` inside containers and publish
-port 50051. The listener uses plaintext HTTP/2; terminate TLS at your proxy.
+`gothend.GRPC()` runs gRPC alongside HTTP in the same Fx application, on
+`GRPC_HOST:GRPC_PORT` (default `localhost:50051`; use `0.0.0.0` in containers).
+The listener is plaintext HTTP/2 — terminate TLS at your proxy. The standard
+health service reports transport availability; use
+`/api/admin/health/readyz` for store readiness. Shutdown drains RPCs until the
+Fx stop deadline, then forces remaining connections closed.
 
-For local inspection, set `GRPC_REFLECTION_ENABLE=true` and run:
-
-```sh
-grpcurl -plaintext localhost:50051 list
-grpcurl -plaintext -d '{"service":""}' localhost:50051 grpc.health.v1.Health/Check
-```
-
-The standard health service reports transport availability, not database
-readiness; use the HTTP admin health endpoint for database checks. Reflection
-is disabled by default. Shutdown drains RPCs until the Fx stop deadline, then
-forces remaining connections closed. Bind failures fail application startup.
-
-Feature handlers implement `app/grpc.Handler`, mirroring the HTTP handler
-provider convention. After generating Go bindings for your protobuf service:
+Feature handlers implement `grpcserver.Handler`:
 
 ```go
-// In your feature package; pb is your generated protobuf package.
 func (h *Handler) Register(s grpc.ServiceRegistrar) {
-    pb.RegisterGreeterServer(s, h)
+    pb.RegisterLedgerServiceServer(s, h)
 }
 
-// In the feature's Fx module (appgrpc imports app/grpc):
-appgrpc.ProvideHandler(NewHandler)
+// in api/grpc/module.go
+grpcserver.ProvideHandler(ledger.NewHandler)
 ```
-
-Embed the generated `pb.UnimplementedGreeterServer` in your handler and implement
-its RPC methods. Include that feature module in `app.New` options. All grouped
-handlers register before serving. Transport lifecycle lives in
-`internal/server/grpc`; the application-facing registration contract lives in
-`app/grpc`.
 
 Handlers return protobuf messages and **plain application errors** — not
 `status.Error`. `grpcmw.Interceptor` runs the shared request pipeline around
-every RPC and maps the error on the way out, so a handler never repeats the
-mapping its REST counterpart already does. An error that already carries a
-`*status.Status` is passed through unchanged, so calls into downstream gRPC
-services keep their codes.
+every RPC and maps the error on the way out (plus an `x-error-code` trailer
+carrying the application code). An error that already carries a
+`*status.Status` passes through unchanged, so calls into downstream gRPC
+services keep their codes. Unary and stream RPCs log method, status and
+latency, and recover panics as `Internal` without exposing details.
 
-### Run the Greeter example
+`gothend add api <name> --transport grpc` writes the contract; `just proto`
+generates the bindings. See `examples/todo` for the Greeter and Todo services.
 
-Start local storage, then run the API with gRPC enabled:
+## GraphQL
 
-```sh
-just up
-GRPC_ENABLE=true GRPC_REFLECTION_ENABLE=true just run
-```
-
-In another terminal, run the Go client (no grpcurl installation required):
-
-```sh
-just grpc-example "Ada"
-# Hello, Ada!
-# Or:
-go run ./cmd/grpc -addr localhost:50051 -name Ada
-```
-
-With grpcurl and reflection enabled:
-
-```sh
-grpcurl -plaintext -d '{"name":"Ada"}' localhost:50051 greeter.v1.Greeter/SayHello
-# { "message": "Hello, Ada!" }
-grpcurl -plaintext -d '{"name":""}' localhost:50051 greeter.v1.Greeter/SayHello
-# InvalidArgument: name must contain 1 to 100 characters
-```
-
-Without reflection, pass `-import-path . -proto proto/greeter/v1/greeter.proto`
-to grpcurl. The Go client works without reflection and uses a five-second deadline.
-
-The contract is `proto/greeter/v1/greeter.proto`; its generated Go files are
-checked in. The implementation is `api/grpc/greeter/handler.go`, registered by
-`api/grpc/module.go`. Copy this feature to add your own RPC service. Unary and
-stream RPCs log method, status and latency and recover handler panics as
-`Internal` without exposing panic details to clients.
-
-To regenerate bindings, install `protoc`, then:
-
-```sh
-just proto-tools
-export PATH="$(go env GOPATH)/bin:$PATH"
-just proto
-```
-
-The Go generator versions are pinned in `Justfile`; the checked-in files were
-generated with protoc 35.1. This follows the
-[official gRPC Go generation workflow](https://grpc.io/docs/languages/go/basics/).
-`just new` also rewrites protobuf `go_package` paths so generation continues to
-work after renaming the template.
-
-### Verification
-
-`go test ./...` includes real HTTP/gRPC listener tests, Greeter success and
-validation calls, panic recovery, repository transaction rollback, and Fx graph
-construction. Existing PostgreSQL repository tests skip when storage is absent;
-start `just up` to include those integration tests. The resolver regression test
-uses SQLite and does not need external storage.
-
-## GraphQL (gqlgen)
-
-GraphQL runs on the existing Echo HTTP server and shares its middleware and graceful
-shutdown — it is a route on Echo, not a separate transport, so it inherits the
-whole HTTP chain. What it does not inherit is granularity: one POST carries N
-operations over M resolvers, so operation-level concerns (complexity limit,
-operation naming, error presentation) are wired separately in
-`api/graphql/router.go` via `app/middleware/gqlmw`. Enable it independently of
-REST and gRPC:
-
-```sh
-GRAPHQL_ENABLE=true GRAPHQL_PLAYGROUND_ENABLE=true just run
-```
-
-The endpoint is `http://localhost:3000/api/graphql`; the browser playground is at
-`http://localhost:3000/api/graphql/playground`. `API_BASE_PATH` changes the `/api`
-prefix. Normal application startup still uses the configured PostgreSQL and Redis
-connections (`just up`).
-
-| Variable | Default | Description |
-| --- | --- | --- |
-| `GRAPHQL_ENABLE` | `false` | Mount the GraphQL endpoint |
-| `GRAPHQL_PLAYGROUND_ENABLE` | `false` | Enable the playground and schema introspection |
-
-Call the greeting query with a variable:
-
-```sh
-curl http://localhost:3000/api/graphql \
-  -H 'Content-Type: application/json' \
-  -d '{"query":"query($name: String!) { hello(name: $name) }","variables":{"name":"Gothend"}}'
-# {"data":{"hello":"Hello, Gothend!"}}
-```
-
-Create a todo, then list todos:
-
-```sh
-curl http://localhost:3000/api/graphql \
-  -H 'Content-Type: application/json' \
-  -d '{"query":"mutation { createTodo(input: {text: \"Try gqlgen\"}) { id text done } }"}'
-
-curl http://localhost:3000/api/graphql \
-  -H 'Content-Type: application/json' \
-  -d '{"query":"{ todos { id text done } }"}'
-```
-
-Todos are shared across REST, GraphQL, and gRPC through one application service.
-They are held in memory and reset on restart. Blank text and text longer than 256
-characters are rejected. Responses use GraphQL's standard `data`/`errors` shape.
-The transport supports GET queries and JSON POST requests, with a 1 MiB request-body
-limit and an operation complexity limit of 100.
-
-Edit `api/graphql/graph/schema.graphqls`, then run `just graphql` (or
-`go generate ./api/graphql`). The [gqlgen](https://gqlgen.com/) generator is pinned
-as a Go tool in `go.mod`; generated bindings and models are committed so builds
-need no generation step. Implement new fields in `schema.resolvers.go`. Register shared services in
-`app/service/module.go`, then inject them through the GraphQL `Resolver` or the
-REST/gRPC handler constructors.
-
-
-### Sharing DTOs and services across transports
-
-The todo example uses the same application types and validation across all three
-APIs:
-
-| Layer | File | Responsibility |
-| --- | --- | --- |
-| Application DTOs | `app/dto/todo.go` | Shared `Todo` output and `NewTodo` input |
-| Application service | `app/service/todo.go` | Validation and concurrency-safe in-memory storage |
-| REST | `api/v1/todo/handler.go` | Bind JSON to DTOs and return the JSON response envelope |
-| GraphQL | `api/graphql/graph/schema.resolvers.go` | Pass bound DTOs directly to/from the service |
-| gRPC | `api/grpc/todo/handler.go` | Convert protobuf messages to/from application DTOs |
-| Protobuf contract | `proto/todo/v1/todo.proto` | Define RPCs and wire messages |
-
-Fx registers `TodoService` once in `app/service/module.go`. A todo created through
-one API is visible through the others in the same server process. The existing
-REST `/examples` and gRPC Greeter examples remain available.
-
-The DTO uses ordinary JSON tags:
+`gothend.GraphQL()` mounts whatever `graphql.ExecutableSchema` the service
+provides, on the existing Echo server — so it inherits the whole HTTP chain.
+What it adds is operation-level: a complexity limit of 100, a 1 MiB body cap,
+the operation name on the shared log line, and error presentation through
+`apperror.Resolve`, so `extensions.code` means what `code` means in the REST
+envelope. Introspection is enabled only with the playground.
 
 ```go
-type Todo struct {
-    ID   string `json:"id"`
-    Text string `json:"text"`
-    Done bool   `json:"done"`
-}
+gothend.GraphQL(),
+fx.Provide(graph.NewResolver, func(r *graph.Resolver) graphql.ExecutableSchema {
+    return graph.NewExecutableSchema(graph.Config{Resolvers: r})
+}),
 ```
 
-`gqlgen.yml` binds GraphQL schema types to these existing Go types and reads the
-same tags:
+The schema and its generated code belong to the service (gqlgen, pinned as a
+Go `tool` in the service's `go.mod`). See `examples/todo/api/graphql`.
 
-```yaml
-struct_tag: json
-models:
-  Todo:
-    model:
-      - github.com/pivotkernel/gothend/app/dto.Todo
-  NewTodo:
-    model:
-      - github.com/pivotkernel/gothend/app/dto.NewTodo
+
+## WebSocket
+
+`gothend.WebSocket()` serves one endpoint — `/api/ws` by default — on the
+existing Echo server. Clients exchange JSON messages routed by `type`:
+
+```
+→ {"id":"1","type":"todo.create","data":{"text":"milk"}}
+← {"id":"1","type":"todo.create","data":{"id":"…","text":"milk","done":false}}
+← {"id":"2","type":"todo.create","error":{"code":-2,"message":"text must contain between 1 and 256 characters"}}
+← {"type":"todo.created","data":{…}}                  server push: no id
 ```
 
-`just new` rewrites these module paths too. The GraphQL schema still defines the
-public fields and their nullability; JSON tags do not generate a schema. For
-separate GraphQL field names, use `struct_tag: gqlgen` and space-separated tags
-such as ``Name string `json:"name" gqlgen:"displayName"` ``, with a matching schema
-field. Keep database entities separate when their fields differ from public DTOs.
-
-Protobuf types are generated from `.proto` files with `just proto`. Do not add
-`grpc` tags or edit generated `.pb.go` files. The gRPC handler explicitly converts
-application DTOs:
+A reply echoes the request's `id` (send none for fire-and-forget); errors are
+always sent. `error.code` is the application code REST puts in its envelope
+and gRPC in `x-error-code`.
 
 ```go
-func toProto(item *dto.Todo) *pb.Todo {
-    return &pb.Todo{Id: item.ID, Text: item.Text, Done: item.Done}
+func (h *Handler) Routes(r *wsserver.Routes) {
+    r.On("todo.create", wsserver.Handle(h.create))   // decodes + validates dto.NewTodo
 }
+
+func (h *Handler) create(ctx context.Context, c *wsserver.Conn, in dto.NewTodo) (*dto.Todo, error) {
+    return h.todos.Create(ctx, in)
+}
+
+// in api/ws/module.go
+wsserver.ProvideHandler(NewHandler)
 ```
 
-To try shared state, start all three transports:
+**Same pipeline, twice.** The upgrade is an ordinary HTTP request, so CORS,
+rate limiting and every policy run first and can refuse the handshake with a
+normal 401/403 before a socket exists. Then every message gets its own request
+context: a fresh request ID, the policy chain re-applied (a socket can outlive
+a token), the shared timeout, panic recovery, classification through
+`apperror.Resolve`, and one log line with `protocol=websocket` and the message
+type as its path. The connection itself logs once, as the 101 upgrade, with
+its lifetime as latency.
 
-```sh
-GRAPHQL_ENABLE=true GRPC_ENABLE=true just run
+**Pushing.** Inject `*wsserver.Hub` anywhere — a REST handler, a gRPC
+handler, a background job. `Conn.Join(room)` subscribes a socket;
+`hub.Broadcast(ctx, room, type, data)` encodes once and fans out;
+`Conn.Send` and `hub.Send(connID, …)` target one socket. Handlers may also
+implement `OnConnect` (return an error to refuse the connection) and
+`OnDisconnect`.
+
+**Limits and lifecycle.** 1 MiB per message; messages on one connection are
+handled in order, one at a time. A ping every 30s detects dead peers. A client
+that falls 64 frames behind is disconnected rather than allowed to stall
+broadcasts. Browser origins are same-origin unless listed in
+`WS_ALLOWED_ORIGINS`. On shutdown every socket is closed with 1001 Going Away
+before the HTTP server drains, so clients reconnect elsewhere.
+
+**Several replicas.** Broadcasts are in-process by default. Add Redis and the
+Redis broker and a broadcast on any replica reaches sockets on all of them
+(channels are namespaced by `APP_NAME`; delivery is at-most-once, like Redis
+pub/sub):
+
+```go
+gothend.WebSocket(), gothend.Redis(), wsserver.RedisBroker(),
 ```
-
-Create via REST and list via GraphQL:
-
-```sh
-curl http://localhost:3000/api/v1/todos \
-  -H 'Content-Type: application/json' \
-  -d '{"text":"Shared across APIs"}'
-
-curl http://localhost:3000/api/graphql \
-  -H 'Content-Type: application/json' \
-  -d '{"query":"{ todos { id text done } }"}'
-```
-
-With `grpcurl` installed, use the local protobuf contract (reflection is not
-required) to list the same todos or create another:
-
-```sh
-grpcurl -plaintext -import-path . -proto proto/todo/v1/todo.proto \
-  localhost:50051 todo.v1.TodoService/ListTodos
-
-grpcurl -plaintext -import-path . -proto proto/todo/v1/todo.proto \
-  -d '{"text":"Created over gRPC"}' \
-  localhost:50051 todo.v1.TodoService/CreateTodo
-```
-
-The service trims text and validates 1–256 Unicode characters for every API.
-REST maps invalid text to HTTP 400, GraphQL returns an `errors` entry, and gRPC
-returns `InvalidArgument`. Both input and output DTOs are shared; error formatting
-stays in each transport.

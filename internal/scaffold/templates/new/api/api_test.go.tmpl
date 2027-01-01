@@ -1,0 +1,34 @@
+package api
+
+import (
+[[- if .Postgres]]
+	"os"
+[[- end]]
+	"testing"
+
+	"[[.Framework]]"
+	"[[.Framework]]/config"
+)
+
+// TestApplicationGraph builds the full dependency graph without starting
+// servers or connecting stores, so a missing provider or a duplicate
+// registration fails here rather than at deploy time.
+func TestApplicationGraph(t *testing.T) {
+[[- if .Postgres]]
+	// Stores validate their configuration when constructed.
+	for key, value := range map[string]string{
+		"POSTGRESQL_DB_HOST": "localhost",
+		"POSTGRESQL_DB_USER": "[[.Name]]",
+		"POSTGRESQL_DB_NAME": "[[.Name]]",
+	} {
+		if _, set := os.LookupEnv(key); !set {
+			t.Setenv(key, value)
+		}
+	}
+[[- end]]
+	cfg := config.New()
+	cfg.API.Admin.Enable = true
+	if err := gothend.New(cfg, Modules(cfg)...).Err(); err != nil {
+		t.Fatal(err)
+	}
+}
