@@ -77,6 +77,10 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
+          # Only the CLI archives: the reused CI workflow uploads artifacts of
+          # its own (docker/build-push-action's build record), which must not
+          # end up in the release.
+          pattern: gothend-*
           path: dist
           merge-multiple: true
 
