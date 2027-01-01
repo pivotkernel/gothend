@@ -1,0 +1,102 @@
+name: Release
+
+# Push a semver tag to release:  git tag v0.1.0 && git push origin v0.1.0
+#
+# The framework itself is published by the tag alone — Go modules are served
+# from the repository. This workflow verifies the tag, attaches prebuilt
+# gothend CLI binaries to a GitHub Release, and asks the Go module proxy to
+# fetch the version so `go install …/cmd/gothend@<tag>` works immediately.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  cli:
+    name: Build gothend ${{ matrix.goos }}/${{ matrix.goarch }}
+    needs: ci
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: darwin, goarch: amd64 }
+          - { goos: darwin, goarch: arm64 }
+          - { goos: windows, goarch: amd64 }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+          VERSION: ${{ github.ref_name }}
+        run: |
+          ext=""; [ "$GOOS" = windows ] && ext=".exe"
+          name="gothend_${VERSION}_${GOOS}_${GOARCH}"
+          mkdir -p "dist/$name"
+          go build -trimpath \
+            -ldflags "-s -w -X github.com/pivotkernel/gothend/internal/scaffold.Version=${VERSION}" \
+            -o "dist/$name/gothend$ext" ./cmd/gothend
+          cp README.md "dist/$name/"
+          if [ "$GOOS" = windows ]; then
+            (cd dist && zip -qr "$name.zip" "$name")
+          else
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gothend-${{ matrix.goos }}-${{ matrix.goarch }}
+          # Archives only: the staging directories are named gothend_v1.2.3_…,
+          # so a dist/*.* glob would match them too.
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  publish:
+    name: GitHub Release
+    needs: cli
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: (cd dist && sha256sum -- * > checksums.txt && cat checksums.txt)
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          prerelease=""
+          case "$TAG" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$TAG" dist/* --verify-tag --generate-notes $prerelease
+
+      # A private repository cannot be fetched by the public proxy; that is
+      # not a failed release, so warn instead.
+      - name: Warm the Go module proxy
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          curl -fsS "https://proxy.golang.org/github.com/pivotkernel/gothend/@v/${TAG}.info" \
+            || echo "::warning::proxy.golang.org could not fetch ${TAG} (private repository?)"

@@ -1,0 +1,63 @@
+// Package api composes [[.Name]]: which framework pieces it opts into, and
+// which of its own API surfaces it mounts.
+package api
+
+import (
+	"[[.Framework]]"
+	"[[.Framework]]/config"
+	v1 "[[.Module]]/api/v1"
+[[- if .GraphQL]]
+	graphqlapi "[[.Module]]/api/graphql"
+[[- end]]
+[[- if .GRPC]]
+	grpcapi "[[.Module]]/api/grpc"
+[[- end]]
+[[- if .WebSocket]]
+	wsapi "[[.Module]]/api/ws"
+[[- end]]
+	"[[.Module]]/app"
+	"go.uber.org/fx"
+)
+
+// Modules is everything passed to gothend.New: transports, stores and
+// Surfaces. Nothing is started or connected unless it is listed here.
+func Modules(cfg *config.Config) []fx.Option {
+	return append([]fx.Option{
+		gothend.HTTP(),
+[[- if .GRPC]]
+		gothend.GRPC(),
+[[- end]]
+[[- if .GraphQL]]
+		gothend.GraphQL(),
+[[- end]]
+[[- if .WebSocket]]
+		gothend.WebSocket(),
+[[- end]]
+[[- if .Postgres]]
+		gothend.Postgres(),
+[[- end]]
+[[- if .Redis]]
+		gothend.Redis(),
+[[- end]]
+	}, Surfaces(cfg)...)
+}
+
+// Surfaces is the application and its API modules, without servers or
+// stores. Tests can mount these on a bare Echo instance.
+func Surfaces(cfg *config.Config) []fx.Option {
+	return []fx.Option{
+		app.Module(),
+		gothend.If(cfg.API.Admin.Enable, gothend.Admin()),
+		v1.Module(),
+[[- if .GRPC]]
+		grpcapi.Module(),
+[[- end]]
+[[- if .GraphQL]]
+		graphqlapi.Module(),
+[[- end]]
+[[- if .WebSocket]]
+		wsapi.Module(),
+[[- end]]
+		// #inject:module (do not remove this comment, it is used by the code generator)
+	}
+}

@@ -1,72 +1,60 @@
 _default:
     @just --list --unsorted
 
-# Stamp out a new service from this template
-new module name="":
-    @bash scripts/new.sh {{module}} {{name}}
+# ─── Framework ────────────────────────────────────────────────────────────────
 
-# Install dev tooling (air)
-install:
-    go install github.com/air-verse/air@latest
+# Test the framework, the CLI, and the example service that consumes them
+test:
+    go test ./...
+    cd examples/todo && go test ./...
 
-# Start local infra (postgres + redis)
+# Vet everything
+lint:
+    go vet ./...
+    cd examples/todo && go vet ./...
+
+fmt:
+    gofmt -w .
+
+tidy:
+    go mod tidy
+    cd examples/todo && go mod tidy
+
+# Run what CI runs: gofmt, tidy, vet, generated-code drift, and every test with
+# Postgres and Redis required rather than skipped (starts them first)
+ci: up
+    test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+    go mod tidy -diff
+    cd examples/todo && go mod tidy -diff
+    go vet ./...
+    cd examples/todo && go vet ./...
+    cd examples/todo && go generate ./api/graphql && git diff --exit-code -- api/graphql
+    POSTGRESQL_DB_PORT=55432 REDIS_PORT=56379 GOTHEND_REQUIRE_INFRA=1 go test -race -count=1 ./...
+    cd examples/todo && go test -race -count=1 ./...
+
+# Start Postgres + Redis (the repository tests use Postgres; they skip without it)
 up:
-    docker compose up -d
+    docker compose up -d --wait
 
-# Stop local infra
 down:
     docker compose down
 
-# Stop local infra and delete its volumes
-reset:
-    docker compose down -v
+# ─── CLI ──────────────────────────────────────────────────────────────────────
 
-# Run the API once
-run:
-    go run ./cmd/api
+# Run the gothend CLI from source, e.g. `just cli new billing --module github.com/acme/billing`
+cli *args:
+    go run ./cmd/gothend {{args}}
 
-# Run the API with hot reload
-dev:
-    air -c .air.app.toml
+# Install the gothend CLI on PATH
+install-cli:
+    go install ./cmd/gothend
 
-# Build the binary to ./build/app
-build:
-    go build -trimpath -o ./build/app ./cmd/api
+# Generate a service wired to this checkout: `just new ../billing github.com/acme/billing --grpc`
+new dir module *flags:
+    go run ./cmd/gothend new {{quote(dir)}} --module {{quote(module)}} --replace {{quote(justfile_directory())}} {{flags}}
 
-# Run tests
-test:
-    go test ./...
+# ─── Example service ──────────────────────────────────────────────────────────
 
-# Run tests with coverage
-coverage:
-    mkdir -p coverage
-    go test -coverprofile=coverage/coverage.out ./...
-    go tool cover -html=coverage/coverage.out
-
-# Vet and format
-lint:
-    go vet ./...
-
-fmt:
-    go fmt ./...
-
-# Tidy dependencies
-tidy:
-    go mod tidy
-
-# Install the pinned protobuf Go generators (requires protoc separately)
-proto-tools:
-    go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.5
-    go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.1
-
-# Regenerate checked-in protobuf bindings
-proto:
-    protoc --go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=paths=source_relative proto/greeter/v1/greeter.proto proto/todo/v1/todo.proto
-
-# Call the gRPC example (start the API with GRPC_ENABLE=true first)
-grpc-example name="World":
-    go run ./cmd/grpc -name {{quote(name)}}
-
-# Regenerate the gqlgen schema bindings and resolver stubs
-graphql:
-    go generate ./api/graphql
+# Run the todo example with hot reload
+example:
+    cd examples/todo && air -c .air.toml

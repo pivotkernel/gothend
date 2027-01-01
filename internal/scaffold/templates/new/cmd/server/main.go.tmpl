@@ -1,0 +1,13 @@
+// Command server runs [[.Name]].
+package main
+
+import (
+	"[[.Framework]]"
+	"[[.Framework]]/config"
+	"[[.Module]]/api"
+)
+
+func main() {
+	cfg := config.New()
+	gothend.New(cfg, api.Modules(cfg)...).Run()
+}

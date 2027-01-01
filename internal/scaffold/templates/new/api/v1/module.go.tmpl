@@ -1,0 +1,17 @@
+package v1
+
+import (
+	"[[.Framework]]/httpserver/router"
+	"[[.Module]]/api/v1/hello"
+	"go.uber.org/fx"
+	// #inject:moduleImport (do not remove this comment, it is used by the code generator)
+)
+
+// Module is the /api/v1 surface. Add resources with
+// `gothend add api <name> --transport http --module v1`.
+func Module() fx.Option {
+	return router.APIModule("v1", "/v1",
+		router.ProvideFor("v1", hello.NewHandler),
+		// #inject:module (do not remove this comment, it is used by the code generator)
+	)
+}

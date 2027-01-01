@@ -1,0 +1,49 @@
+_default:
+    @just --list --unsorted
+
+# Run the service once
+run:
+    go run ./cmd/server
+
+# Run with hot reload (go install github.com/air-verse/air@latest)
+dev:
+    air -c .air.toml
+
+# Build the binary to ./build/server
+build:
+    go build -trimpath -o ./build/server ./cmd/server
+
+test:
+    go test ./...
+
+lint:
+    go vet ./...
+
+tidy:
+    go mod tidy
+
+# Scaffold with the gothend CLI, e.g. `just gen add api invoices --transport http`
+gen *args:
+    gothend {{args}}
+[[- if or .Postgres .Redis]]
+
+# Start local infra
+up:
+    docker compose up -d --wait
+
+# Stop local infra
+down:
+    docker compose down
+[[- end]]
+[[- if .GRPC]]
+
+# Regenerate protobuf bindings (requires protoc, protoc-gen-go, protoc-gen-go-grpc)
+proto:
+    protoc --go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=paths=source_relative $(find proto -name '*.proto' -print)
+[[- end]]
+[[- if .GraphQL]]
+
+# Regenerate the GraphQL bindings after editing api/graphql/graph/*.graphqls
+graphql:
+    go generate ./api/graphql
+[[- end]]

@@ -1,0 +1,25 @@
+package hello
+
+import (
+	"github.com/labstack/echo/v5"
+	"[[.Framework]]/httpserver/response"
+	"[[.Framework]]/httpserver/router"
+)
+
+var _ router.AppHandler = (*Handler)(nil)
+
+// Handler is a starter endpoint: GET /api/v1/hello. Replace it with your own.
+type Handler struct{}
+
+func NewHandler() *Handler { return &Handler{} }
+
+func (h *Handler) Register() *router.Handler { return router.New(router.Group("/hello")) }
+
+// Get is discovered by reflection: any exported method returning *router.Route.
+func (h *Handler) Get() *router.Route {
+	return router.GET("").Do(func() []router.H {
+		return []router.H{func(c *echo.Context) error {
+			return response.Parse(c, response.Data(map[string]string{"message": "hello from [[.Name]]"}))
+		}}
+	})
+}

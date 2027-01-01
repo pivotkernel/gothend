@@ -1,0 +1,8 @@
+package {{.Name}}
+
+import "go.uber.org/fx"
+
+// Module provides the {{.Name}} application service.
+func Module() fx.Option {
+ return fx.Module("{{.Name}}-module", fx.Provide(NewService))
+}

@@ -1,0 +1,19 @@
+package app
+
+import (
+	"go.uber.org/fx"
+	// #inject:moduleImport (do not remove this comment, it is used by the code generator)
+)
+
+// Module holds the service's transport-independent application code. Add
+// modules with `gothend add module <name>`; every API surface injects from
+// here, so a rule lives in exactly one place.
+func Module() fx.Option {
+	return fx.Module("app", modules()...)
+}
+
+func modules() []fx.Option {
+	return []fx.Option{
+		// #inject:module (do not remove this comment, it is used by the code generator)
+	}
+}

@@ -1,0 +1,15 @@
+package grpc
+
+import (
+	"go.uber.org/fx"
+	// #inject:moduleImport (do not remove this comment, it is used by the code generator)
+)
+
+// Module registers this service's gRPC handlers. Create a contract with
+// `gothend add api <name> --transport grpc`, run `just proto`, then register
+// the implementation here with grpcserver.ProvideHandler.
+func Module() fx.Option {
+	return fx.Module("grpc-api",
+		// #inject:module (do not remove this comment, it is used by the code generator)
+	)
+}

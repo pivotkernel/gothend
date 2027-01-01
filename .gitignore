@@ -9,6 +9,8 @@ coverage/
 
 # Build artifacts
 build/app
+examples/todo/build/app
+examples/todo/tmp/
 
 # Ignore all .env files except the template
 .env*

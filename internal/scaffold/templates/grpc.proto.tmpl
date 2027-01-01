@@ -1,0 +1,14 @@
+syntax = "proto3";
+
+package {{.Name}}.v1;
+option go_package = "{{.Import}}/proto/{{.Name}}/v1;{{.Name}}v1";
+
+service {{.Type}}Service {
+  rpc Get(GetRequest) returns (GetResponse);
+}
+
+message GetRequest {}
+
+message GetResponse {
+  string message = 1;
+}

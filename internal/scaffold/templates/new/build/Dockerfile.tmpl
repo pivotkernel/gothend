@@ -1,0 +1,16 @@
+# syntax=docker/dockerfile:1
+
+FROM golang:1.27-alpine AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /bin/server ./cmd/server
+
+FROM alpine:3.23
+RUN apk add --no-cache ca-certificates tzdata && addgroup -S app && adduser -S app -G app
+COPY --from=builder /bin/server /bin/server
+USER app
+EXPOSE 3000[[if .GRPC]] 50051[[end]]
+ENV APP_ENV=production APP_HOST=0.0.0.0[[if .GRPC]] GRPC_HOST=0.0.0.0[[end]]
+ENTRYPOINT ["/bin/server"]
