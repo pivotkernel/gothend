@@ -16,8 +16,12 @@ const RequireInfraEnv = "GOTHEND_REQUIRE_INFRA"
 // Unavailable reports that a dependency the test needs is missing.
 func Unavailable(t testing.TB, format string, args ...any) {
 	t.Helper()
-	if os.Getenv(RequireInfraEnv) != "" {
+	if Required() {
 		t.Fatalf(format+" ("+RequireInfraEnv+" is set)", args...)
 	}
 	t.Skipf(format, args...)
 }
+
+// Required reports whether infrastructure is required — that is, the tests
+// run in CI, where reaching the network (the Go module proxy, say) is expected.
+func Required() bool { return os.Getenv(RequireInfraEnv) != "" }

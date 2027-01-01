@@ -109,8 +109,9 @@ func TestNewRefusesUnsafeTargets(t *testing.T) {
 }
 
 // The generated service must compile against this framework, and keep
-// compiling after the add commands write into it. Dependencies resolve from
-// the local module cache only, so the test never reaches the network.
+// compiling after the add commands write into it. Locally, dependencies resolve
+// from the module cache only, so the test never reaches the network and skips
+// when the cache is cold; in CI (testenv.Required) it downloads them.
 func TestNewServiceBuildsWithScaffolds(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a generated module")
@@ -124,7 +125,10 @@ func TestNewServiceBuildsWithScaffolds(t *testing.T) {
 		t.Helper()
 		cmd := exec.Command("go", args...)
 		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOPROXY=off", "GOWORK=off")
+		cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOWORK=off")
+		if !testenv.Required() {
+			cmd.Env = append(cmd.Env, "GOPROXY=off")
+		}
 		if out, err := cmd.CombinedOutput(); err != nil {
 			if strings.Contains(string(out), "GOPROXY=off") {
 				testenv.Unavailable(t, "dependencies not in module cache: %s", out)
